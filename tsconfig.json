@@ -1,0 +1,29 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/protocol"
+    },
+    {
+      "path": "./packages/policy"
+    },
+    {
+      "path": "./packages/crypto"
+    },
+    {
+      "path": "./packages/sync"
+    },
+    {
+      "path": "./packages/transport"
+    },
+    {
+      "path": "./packages/daemon"
+    },
+    {
+      "path": "./packages/cli"
+    },
+    {
+      "path": "./server"
+    }
+  ]
+}

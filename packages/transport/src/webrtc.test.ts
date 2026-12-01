@@ -1,0 +1,152 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { PROTOCOL_VERSION, type Envelope } from "@riddler/protocol";
+
+import { SignalingServer } from "../../../server/src/signaling.js";
+import { CHUNK_BYTES } from "./chunking.js";
+import { WebRtcTransport } from "./webrtc.js";
+
+const servers: SignalingServer[] = [];
+const transports: WebRtcTransport[] = [];
+
+afterEach(async () => {
+  await Promise.all(transports.splice(0).map((t) => t.close()));
+  await Promise.all(servers.splice(0).map((s) => s.close()));
+});
+
+async function signalling(authorize?: ConstructorParameters<typeof SignalingServer>[0]["authorize"]) {
+  const server = new SignalingServer(authorize === undefined ? { port: 0 } : { port: 0, authorize });
+  servers.push(server);
+  return await server.listen();
+}
+
+async function peer(port: number, self: string, roomId = "room-1", token?: string) {
+  const transport = await WebRtcTransport.connect({
+    self,
+    roomId,
+    signalingUrl: `ws://127.0.0.1:${port}`,
+    // Loopback needs no STUN; host candidates reach the other process directly.
+    iceServers: [],
+    connectTimeoutMs: 20_000,
+    ...(token === undefined ? {} : { token }),
+  });
+  transports.push(transport);
+  return transport;
+}
+
+function presence(from: string, seq = 0): Envelope {
+  return {
+    v: PROTOCOL_VERSION,
+    id: randomUUID(),
+    room: "room-1",
+    from,
+    seq,
+    ts: new Date().toISOString(),
+    type: "presence",
+    state: "online",
+  };
+}
+
+function fileSync(from: string, bundleChars: number): Envelope {
+  return {
+    v: PROTOCOL_VERSION,
+    id: randomUUID(),
+    room: "room-1",
+    from,
+    seq: 1,
+    ts: new Date().toISOString(),
+    type: "file-sync",
+    base: null,
+    head: "a".repeat(40),
+    files: [{ path: "big.bin", status: "add", bytes: bundleChars, sha: "b".repeat(40) }],
+    bundle: "Q".repeat(bundleChars),
+  };
+}
+
+describe("a real peer-to-peer data channel", () => {
+  it("connects two peers through the signalling server and carries an envelope", async () => {
+    const port = await signalling();
+    const a = await peer(port, "mike-1");
+    const b = await peer(port, "mike-2");
+
+    const received: Envelope[] = [];
+    b.onEnvelope((_from, envelope) => void received.push(envelope));
+
+    await a.waitForPeers(1);
+    await b.waitForPeers(1);
+    await a.send("mike-2", presence("mike-1"));
+
+    await vi$waitFor(() => received.length === 1);
+    expect(received[0]).toMatchObject({ type: "presence", from: "mike-1" });
+  }, 40_000);
+
+  it("reports the sending peer's identity from the channel, not the payload", async () => {
+    const port = await signalling();
+    const a = await peer(port, "mike-1");
+    const b = await peer(port, "mike-2");
+
+    const seen: string[] = [];
+    b.onEnvelope((from) => void seen.push(from));
+
+    await a.waitForPeers(1);
+    // The envelope claims to be from someone else; the transport knows better.
+    await a.send("mike-2", presence("andrew"));
+
+    await vi$waitFor(() => seen.length === 1);
+    expect(seen[0]).toBe("mike-1");
+  }, 40_000);
+
+  it("carries a payload far larger than one data-channel message", async () => {
+    const port = await signalling();
+    const a = await peer(port, "mike-1");
+    const b = await peer(port, "mike-2");
+
+    const received: Envelope[] = [];
+    b.onEnvelope((_from, envelope) => void received.push(envelope));
+
+    await a.waitForPeers(1);
+    const size = CHUNK_BYTES * 12; // ~192 KB, well past a single message
+    await a.send("mike-2", fileSync("mike-1", size));
+
+    await vi$waitFor(() => received.length === 1, 25_000);
+    const envelope = received[0];
+    expect(envelope?.type).toBe("file-sync");
+    if (envelope?.type !== "file-sync") throw new Error("expected a file-sync");
+    expect(envelope.bundle).toHaveLength(size);
+  }, 40_000);
+
+  it("delivers to both peers on broadcast", async () => {
+    const port = await signalling();
+    const a = await peer(port, "aaa");
+    const b = await peer(port, "bbb");
+    const c = await peer(port, "ccc");
+
+    const got: string[] = [];
+    b.onEnvelope(() => void got.push("b"));
+    c.onEnvelope(() => void got.push("c"));
+
+    await a.waitForPeers(2, 25_000);
+    const failures = await a.broadcast(presence("aaa"));
+    expect(failures).toHaveLength(0);
+
+    await vi$waitFor(() => got.length === 2, 20_000);
+    expect(got.sort()).toEqual(["b", "c"]);
+  }, 45_000);
+
+  it("refuses to connect without entitlement", async () => {
+    const port = await signalling(({ token }) => token === "paid");
+    const denied = await peer(port, "mike-1", "room-1", "expired");
+    // The signalling server closed the socket, so no peer is ever reachable.
+    await expect(denied.waitForPeers(1, 1_500)).rejects.toThrow(/timed out/);
+  }, 20_000);
+});
+
+/** Small polling helper; vitest's waitFor is not available on this version's API surface. */
+async function vi$waitFor(predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}

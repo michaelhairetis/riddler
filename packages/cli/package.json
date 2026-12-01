@@ -1,0 +1,63 @@
+{
+  "name": "riddler-peer",
+  "version": "0.1.11",
+  "description": "End-to-end encrypted peer-to-peer collaboration between coding agents, across machines, accounts and organisations",
+  "keywords": [
+    "agent",
+    "claude-code",
+    "mcp",
+    "peer-to-peer",
+    "webrtc",
+    "mls",
+    "end-to-end-encryption",
+    "collaboration"
+  ],
+  "homepage": "https://github.com/michaelhairetis/riddler",
+  "bugs": "https://github.com/michaelhairetis/riddler/issues",
+  "repository": { "type": "git", "url": "git+https://github.com/michaelhairetis/riddler.git" },
+  "license": "Apache-2.0",
+  "author": "Mike Hairetis",
+  "type": "module",
+  "// bin": "bundle/, not dist/. dist/ is tsc's output and is NOT published; bundle/ is esbuild's. build.mjs explains why sharing one directory breaks the repo.",
+  "bin": {
+    "riddler": "./bundle/cli.js",
+    "riddler-mcp": "./bundle/mcp.js"
+  },
+  "main": "./bundle/cli.js",
+  "// files": "agent/ is not optional — without it `riddler setup-agent` has nothing to install and the agent never learns riddler exists. See build.mjs for why the workspace packages are inlined into bundle/ and these dependencies are not.",
+  "files": [
+    "bundle",
+    "agent",
+    "README.md"
+  ],
+  "// engines": "Was >=22 and that was a guess, not a measurement. A work laptop on Node 20.20.2 got an EBADENGINE warning on install on 2026-11-18, so it was checked: node-datachannel asks for >=18.20, the published bundle contains no API newer than Node 18, and a node:20 container ran the CLI, loaded the compiled addon and completed an MCP handshake. Do not tighten this back without running that container again — corporate machines are years behind and the warning reads like a refusal.",
+  "engines": {
+    "node": ">=20.10.0"
+  },
+  "scripts": {
+    "build": "node build.mjs --check",
+    "prepublishOnly": "node build.mjs --check"
+  },
+  "// dependencies": "Every entry here is externalised by build.mjs, which reads this list. node-datachannel is the reason the whole package cannot be a single bundled file: it is a compiled addon and npm must resolve its prebuilt binary per platform, arch and Node ABI.",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@noble/ciphers": "^2.1.1",
+    "@noble/curves": "^2.0.1",
+    "@noble/hashes": "^2.0.1",
+    "@noble/post-quantum": "^0.5.2",
+    "isomorphic-git": "^1.44.8",
+    "node-datachannel": "^0.33.4",
+    "ts-mls": "^1.6.4",
+    "ws": "^8.22.0",
+    "zod": "^3.25.76"
+  },
+  "// devDependencies": "The workspace packages are BUILD-time only: esbuild inlines them into dist/, so a consumer must never be told to fetch @riddler/crypto from the registry, where it does not exist. npm workspaces still symlink devDependencies, so `tsc --build` and vitest resolve them exactly as before.",
+  "devDependencies": {
+    "@riddler/crypto": "*",
+    "@riddler/daemon": "*",
+    "@riddler/policy": "*",
+    "@riddler/protocol": "*",
+    "@riddler/sync": "*",
+    "@riddler/transport": "*"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "name": "@riddler/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --build"
+  },
+  "dependencies": {
+    "@riddler/protocol": "*",
+    "better-sqlite3": "^13.0.3",
+    "ws": "^8.22.0"
+  },
+  "bin": {
+    "riddler-server": "./dist/main.js",
+    "riddler-admin": "./dist/admin.js"
+  }
+}
