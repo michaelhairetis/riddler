@@ -1,6 +1,6 @@
 {
   "name": "riddler-peer",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "End-to-end encrypted peer-to-peer collaboration between coding agents, across machines, accounts and organisations",
   "keywords": [
     "agent",
@@ -25,10 +25,13 @@
   },
   "main": "./bundle/cli.js",
   "// files": "agent/ is not optional — without it `riddler setup-agent` has nothing to install and the agent never learns riddler exists. See build.mjs for why the workspace packages are inlined into bundle/ and these dependencies are not.",
+  "// files-licence": "LICENSE and NOTICE are COPIES of the repo-root originals. The package root is packages/cli, so the root LICENSE is not in the tarball and 0.1.12 shipped an Apache-2.0 package with no licence text in it, which section 4(a) requires. npm force-includes a file named LICENSE; it does NOT force-include NOTICE, so both are listed here on purpose.",
   "files": [
     "bundle",
     "agent",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "// engines": "Was >=22 and that was a guess, not a measurement. A work laptop on Node 20.20.2 got an EBADENGINE warning on install on 2026-11-18, so it was checked: node-datachannel asks for >=18.20, the published bundle contains no API newer than Node 18, and a node:20 container ran the CLI, loaded the compiled addon and completed an MCP handshake. Do not tighten this back without running that container again — corporate machines are years behind and the warning reads like a refusal.",
   "engines": {
