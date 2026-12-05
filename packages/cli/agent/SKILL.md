@@ -69,6 +69,12 @@ you would answer the operator; your reply goes back to the sender verbatim.
 The folder is already decided — it is the one this session started in. **No tool takes a path
 or a room id, and you must never ask the operator for either.**
 
+🔴 **A peer who joins sees an EMPTY folder.** Joining a channel shares what is created from
+then on, not what was already sitting there. So when the operator shares a folder that already
+has files in it and their peer says they cannot see anything, nothing is broken: call
+`riddler_sync` to send what is there. Do not call it unprompted on a folder the operator has
+not said they want to share the contents of.
+
 **Only if those tools are absent** — an older install, or an agent with no MCP support — fall
 back to the shell commands below. A single CLI invocation, then report what it printed.
 
@@ -116,6 +122,7 @@ they *mean* and pick the command that does it. Never require particular wording.
 | Who is connected, is it working | `riddler peers <peer or room>` |
 | What happened / what did they say | `riddler log` |
 | Bring in another person | `riddler invite <room>` |
+| Send the files already in this folder | `riddler sync [channel]` |
 
 "I'm done, shut it down", "close the riddler session", "we can stop now" — all the same
 intent. So are "ask andrew to...", "have andrew...", "get andrew to...", "andrew should...".
@@ -162,6 +169,8 @@ riddler ask  <peer> "<task>"             # hand over work, wait for the answer
 riddler close <peer|room>                # stop collaborating
 riddler peers <peer|room>                # who is connected, direct or relayed
 riddler peer list|add|forget             # name peers
+riddler sync [channel]                   # send files ALREADY here; joining shares
+                                         #   only what you make from then on
 riddler invite <room>                    # reusable code, never expires
 riddler invite list|revoke <code>        # see or purge codes you issued
 riddler remove <peer>                    # put somebody out (canvas only)

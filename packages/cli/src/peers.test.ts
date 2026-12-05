@@ -8,6 +8,7 @@ import {
   aliasTakenBy,
   currentSession,
   inviteRecipients,
+  isUnnamed,
   listPeers,
   peerLabels,
   rememberInviteSentTo,
@@ -166,5 +167,41 @@ describe("the address book, which fills itself in", () => {
       to: "andrew@example.com",
       roomId: "room-a",
     });
+  });
+});
+
+describe("a peer the channel registered under its own id", () => {
+  let state: string;
+  let previous: string | undefined;
+
+  beforeEach(() => {
+    previous = process.env["XDG_STATE_HOME"];
+    state = mkdtempSync(join(tmpdir(), "riddler-peers-"));
+    process.env["XDG_STATE_HOME"] = state;
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env["XDG_STATE_HOME"];
+    else process.env["XDG_STATE_HOME"] = previous;
+    rmSync(state, { recursive: true, force: true });
+  });
+
+  /**
+   * 🔴 The running channel calls `rememberPeer(m.peerId, m.peerId, roomId)` the moment somebody
+   * arrives, so they can be reached by `riddler ask` without being named first. That predates
+   * the `auto` flag and writes a record that looks named, which printed the id in the label
+   * column as well: `coworker-laptop   coworker-laptop   direct`.
+   */
+  it("is not treated as named just because it has an alias", () => {
+    rememberPeer("coworker-laptop", "coworker-laptop", "room-a");
+    expect(peerLabels()).toEqual({});
+    expect(isUnnamed(listPeers()[0]!)).toBe(true);
+  });
+
+  it("becomes named once the operator picks a different name", () => {
+    rememberPeer("coworker-laptop", "coworker-laptop", "room-a");
+    rememberPeer("Dana", "coworker-laptop", undefined, "dana@example.com");
+    expect(listPeers()).toHaveLength(1);
+    expect(peerLabels()).toEqual({ "coworker-laptop": "Dana <dana@example.com>" });
+    expect(isUnnamed(listPeers()[0]!)).toBe(false);
   });
 });

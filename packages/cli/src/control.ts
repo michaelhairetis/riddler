@@ -32,6 +32,16 @@ export type ControlRequest =
   | { kind: "send"; to: string; message: string; replyTo?: string | null }
   | { kind: "ask"; to: string; prompt: string; timeoutMs?: number }
   | { kind: "status" }
+  /**
+   * Push what is already in this folder to the peers on the channel.
+   *
+   * 🔴 Deliberately NOT automatic, and that is a policy decision, not an oversight: joining a
+   * channel shares what you create from then on, not whatever happened to be sitting in the
+   * folder. Pushing on join would ship an existing project, `preflight`'s whole subject, at
+   * somebody because they accepted an invite. So it is a command, and it exists here because
+   * `riddler_sync` existed for agents while an operator at a terminal had no way to do it.
+   */
+  | { kind: "sync" }
   /** Tell every connected peer something. Used when membership changes. */
   | { kind: "announce"; message: string };
 
@@ -68,6 +78,8 @@ export type ControlResponse =
       >;
     }
   | { ok: true; kind: "announce"; reached: number }
+  /** `head` is null when there was nothing to send. */
+  | { ok: true; kind: "sync"; head: string | null }
   | { ok: false; error: string };
 
 /**
@@ -84,6 +96,30 @@ export function controlPath(roomId: string, platform: NodeJS.Platform = process.
 }
 
 export type ControlHandler = (request: ControlRequest) => Promise<ControlResponse>;
+
+/**
+ * A unix socket path is capped at about 107 bytes by the kernel, in `sockaddr_un.sun_path`,
+ * and the path is **silently truncated** rather than rejected.
+ *
+ * 🔴 The error you get is not about length. Two channels whose state directories differ only
+ * past byte 107 truncate to the SAME name, so the second one binds over the first and reports
+ * `EADDRINUSE` — a message that sends you hunting for a stale socket or a duplicate process
+ * that does not exist. Hit for real while testing two peers under one deep scratchpad
+ * directory, where both paths were 177 bytes and diverged at byte 106.
+ *
+ * The default path is about 86 bytes, so this needs an unusual `XDG_STATE_HOME` or a very
+ * long home directory. Worth naming when it happens, because nothing else will suggest it.
+ */
+const SUN_PATH_MAX = 107;
+
+function tooLongHint(path: string): string {
+  if (Buffer.byteLength(path) <= SUN_PATH_MAX) return "";
+  return (
+    `  🔴 That path is ${Buffer.byteLength(path)} bytes and a unix socket allows ${SUN_PATH_MAX}.\n` +
+    `     The kernel truncates it silently, so the error code is misleading. Set\n` +
+    `     XDG_STATE_HOME to something shorter and riddler will put its sockets there.\n`
+  );
+}
 
 /** Served by `riddler run` for as long as it holds the channel. */
 export function serveControl(roomId: string, handler: ControlHandler): Server {
@@ -131,6 +167,7 @@ export function serveControl(roomId: string, handler: ControlHandler): Server {
     const code = (error as NodeJS.ErrnoException).code ?? "unknown";
     process.stderr.write(
       `riddler: could not open the local control socket (${code}) at ${path}\n` +
+        tooLongHint(path) +
         `  The channel keeps running: files sync and messages still arrive.\n` +
         `  What stops working is sending FROM another terminal - 'riddler send' and\n` +
         `  'riddler ask' reach this session through that socket.\n`,

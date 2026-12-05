@@ -9,7 +9,7 @@
 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -29,6 +29,7 @@ import {
   currentSession,
   forgetPeer,
   inviteRecipients,
+  isUnnamed,
   listPeers,
   peerLabels,
   rememberInviteSentTo,
@@ -82,6 +83,10 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
           --with "<peer>"               ...and print an invite to send them
           --detach                      Set it up but do not attach (for scripts)
     riddler attach [name]               Re-enter a channel this machine already has
+    riddler sync [channel]              Send the files ALREADY in this folder. Joining
+                                        shares what you create from then on, not what
+                                        was sitting there, so a peer who joined a
+                                        folder with files in it sees nothing until this
     riddler close <room|peer>           Close the channel open on this machine
     riddler leave <room-id>             Leave a room for good
 
@@ -233,6 +238,21 @@ async function cmdLogin(argv: string[]): Promise<void> {
   out(`This machine is attached to ${account.email}.`);
   out();
   out("Next: riddler register <a-name-for-this-machine>");
+}
+
+/**
+ * Whether a folder holds anything a peer would expect to receive.
+ *
+ * Dotfiles are skipped: riddler's own state and a `.git` directory are not what somebody
+ * means by "the files in this folder", and counting them would make the sync hint fire for a
+ * folder that is empty as far as its owner is concerned.
+ */
+function hasVisibleFiles(root: string): boolean {
+  try {
+    return readdirSync(root).some((name) => !name.startsWith("."));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -985,6 +1005,7 @@ async function main(): Promise<void> {
     case "peer": return cmdPeer(rest);
     case "list":
     case "who": return cmdList();
+    case "sync": return cmdSync(rest);
     case "close": return cmdClose(rest);
     case "send": return cmdSend(rest);
     case "tell": return cmdTell(rest);
@@ -1254,6 +1275,12 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
         }
         return { ok: true, kind: "announce", reached: reached.length };
       }
+      case "sync": {
+        // The same `node.flush()` the MCP tool calls, so the two entry points cannot answer
+        // the same request differently.
+        const head = await node.flush();
+        return { ok: true, kind: "sync", head };
+      }
       case "status":
         return {
           ok: true,
@@ -1296,9 +1323,24 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
           // Remember them under their own registered name, so they are addressable the instant
           // they arrive. There is no approval step left to supply an alias at.
           rememberPeer(m.peerId, m.peerId, roomId);
+          /**
+           * 🔴 The arriving peer sees an EMPTY folder, and nothing said so.
+           *
+           * Sync is change-driven on purpose: joining shares what you create from then on,
+           * not whatever was already in the folder. But the canvas operator does not know
+           * that at the moment somebody arrives, and the peer is looking at nothing. Both
+           * sides then wait on each other in silence, which is precisely the failure that
+           * got the approval step removed in the first place. Only offered when there is
+           * actually something unsent, so an empty folder says nothing.
+           */
+          const unsent = hasVisibleFiles(room.root);
           report(
             `${m.peerId} joined this channel.\n` +
               `  fingerprint ${m.fingerprint}\n` +
+              (unsent
+                ? `  they see an EMPTY folder until you send what is already here:\n` +
+                  `    riddler sync\n`
+                : "") +
               `  talk to them:  riddler ask ${m.peerId} "..."\n` +
               `  not who you expected?  riddler remove ${m.peerId}`,
             "riddler",
@@ -1465,6 +1507,47 @@ function requireRoomOrPeer(spoken: string | undefined, what: string): string {
   return spoken;
 }
 
+/**
+ * A channel, by name, by folder, by room id, or by being the only one here.
+ *
+ * 🔴 `requireRoomOrPeer` resolves a uuid or a PEER name, which is the wrong vocabulary for a
+ * command aimed at a folder. `riddler sync shared` went looking for a peer called "shared",
+ * found none, passed the word through as a room id and reported that no session was holding
+ * a room by that name — true, and useless. Operators name channels (`riddler attach shared`)
+ * and almost never know a room id, so this takes what `attach` takes.
+ *
+ * With no argument it means "the channel for the folder I am standing in", falling back to
+ * the only channel on the machine, because needing an argument at all is a surprise when
+ * there is exactly one thing it could mean.
+ */
+function resolveChannel(spoken: string | undefined, what: string): string {
+  const config = loadConfig();
+  const rooms = Object.entries(config.rooms ?? {});
+  if (rooms.length === 0) {
+    fail(`no channels on this machine`, "open one with `riddler open`, or join one with `riddler join <code>`");
+  }
+
+  if (spoken === undefined) {
+    const here = rooms.filter(([, r]) => r.root === process.cwd());
+    if (here.length === 1) return here[0]![0];
+    if (rooms.length === 1) return rooms[0]![0];
+    out(`This machine has more than one channel. Name the one you want:`);
+    for (const [, r] of rooms) out(`    riddler ${what} ${r.name}`);
+    process.exit(1);
+  }
+
+  const matches = rooms.filter(
+    ([id, r]) => r.name === spoken || id === spoken || r.root === resolve(spoken),
+  );
+  if (matches.length === 1) return matches[0]![0];
+  if (matches.length > 1) {
+    out(`More than one channel matches ${spoken}. Name the one you want:`);
+    for (const [, r] of matches) out(`    riddler ${what} ${r.name}`);
+    process.exit(1);
+  }
+  fail(`no channel called ${spoken}`, "see what this machine has: riddler status");
+}
+
 function requireRoom(argv: string[], what: string): string {
   const roomId = argv[0];
   if (roomId === undefined) fail(`${what} needs a room id`, "see: riddler status");
@@ -1495,6 +1578,31 @@ async function cmdPeers(argv: string[]): Promise<void> {
     // `relayed` is not a failure — it is what a refusing network gets, and it works.
     out(`        ${peer.padEnd(24)} ${mode}`);
   }
+}
+
+/**
+ * `riddler sync` — send what is already in this folder.
+ *
+ * 🔴 Riddler does not do this on its own, by design: joining a channel shares what you create
+ * from then on, not whatever was already sitting in the folder. Pushing automatically would
+ * ship an existing project at somebody because they accepted an invite, which is the exact
+ * thing `riddler preflight` exists to worry about.
+ *
+ * The consequence is that a peer who joins a folder that already has files in it sees an
+ * EMPTY folder until this is run, which reads like a broken channel. `riddler_sync` existed
+ * for agents from the start; an operator at a terminal had no way to do it at all, so being
+ * told "run sync" led to `unknown command: sync`.
+ */
+async function cmdSync(argv: string[]): Promise<void> {
+  const roomId = resolveChannel(argv[0], "sync");
+  const response = await callControl(roomId, { kind: "sync" }, 60_000).catch(onNoSession);
+  if (!response.ok) fail(response.error);
+  if (response.kind !== "sync") fail("unexpected reply");
+  out(
+    response.head === null
+      ? "Nothing to send - the peers already have everything in this folder."
+      : `Sent this folder's contents (${response.head.slice(0, 8)}).`,
+  );
 }
 
 /** Fire-and-forget: drops a message into the peer's live session. */
@@ -1587,7 +1695,7 @@ function cmdPeer(argv: string[]): void {
       const where = peer.rooms.length === 0 ? "(no channel)" : peer.rooms[0];
       // An auto-recorded peer has its own id in the alias slot, which would print as though
       // somebody had chosen that name. Say so instead.
-      const shown = peer.auto === true ? "(unnamed)" : peer.alias;
+      const shown = isUnnamed(peer) ? "(unnamed)" : peer.alias;
       const contact = peer.email === undefined ? "" : `  ${peer.email}`;
       out(`${shown.padEnd(20)} ${peer.peerId.padEnd(22)} ${where}${contact}`);
     }
@@ -1722,7 +1830,7 @@ async function cmdList(): Promise<void> {
     const rows = columns(
       resting.map((p) => [
         bold(p.peerId),
-        p.auto === true
+        isUnnamed(p)
           ? dim("(unnamed)")
           : cyan(p.email === undefined ? p.alias : `${p.alias} <${p.email}>`),
         p.rooms.length === 0 ? dim("(no channel)") : p.rooms.map(roomName).join(", "),
@@ -1733,7 +1841,7 @@ async function cmdList(): Promise<void> {
 
     // The fix is printed with the gap. An unnamed peer is the normal state right after
     // somebody joins, and the command to fix it needs a peer id nobody wants to retype.
-    const unnamed = resting.filter((p) => p.auto === true);
+    const unnamed = resting.filter(isUnnamed);
     if (unnamed.length > 0) {
       out();
       // A placeholder, not a plausible name: a concrete one reads better right up until it

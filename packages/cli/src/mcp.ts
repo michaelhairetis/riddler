@@ -237,6 +237,12 @@ class Channel {
           for (const peer of reached) await node.sendNote(peer, request.message).catch(() => undefined);
           return { ok: true, kind: "announce", reached: reached.length };
         }
+        case "sync": {
+          // So `riddler sync` in a terminal works against a channel this MCP server is
+          // holding, which is the ordinary arrangement on a machine running Claude Code.
+          const head = await node.flush();
+          return { ok: true, kind: "sync", head };
+        }
         case "status":
           return {
             ok: true,

@@ -194,6 +194,24 @@ export function aliasForPeerId(peerId: string): PeerAlias | null {
 }
 
 /**
+ * Whether the operator has actually chosen a name for this peer.
+ *
+ * 🔴 `alias === peerId` counts as UNNAMED, as well as the `auto` flag. Two different writers
+ * create placeholder records: `rememberSeen`, which sets `auto`, and the running channel in
+ * `cli.ts`, which calls `rememberPeer(m.peerId, m.peerId, roomId)` when somebody arrives so
+ * they are addressable by `riddler ask` immediately. That second one predates `auto` and
+ * produces a record that looks named, so every listing rendered the id twice:
+ *
+ *     coworker-laptop   coworker-laptop   direct   shared   up 2m
+ *
+ * Checking the alias as well catches that call site and any peers.json written before the
+ * flag existed, without changing the auto-registration, which is doing something useful.
+ */
+function isNamed(p: PeerAlias): boolean {
+  return p.auto !== true && p.alias !== p.peerId;
+}
+
+/**
  * What to show for a peer: your name for it, and your contact note when you set one.
  *
  * Returns undefined for a peer you have never named, so a caller can print the bare peer id
@@ -201,7 +219,7 @@ export function aliasForPeerId(peerId: string): PeerAlias | null {
  */
 export function labelForPeerId(peerId: string): string | undefined {
   const record = aliasForPeerId(peerId);
-  if (record === null || record.auto === true) return undefined;
+  if (record === null || !isNamed(record)) return undefined;
   return record.email === undefined ? record.alias : `${record.alias} <${record.email}>`;
 }
 
@@ -209,10 +227,15 @@ export function labelForPeerId(peerId: string): string | undefined {
 export function peerLabels(): Record<string, string> {
   const labels: Record<string, string> = {};
   for (const p of Object.values(load().peers)) {
-    if (p.auto === true) continue;
+    if (!isNamed(p)) continue;
     labels[p.peerId] = p.email === undefined ? p.alias : `${p.alias} <${p.email}>`;
   }
   return labels;
+}
+
+/** True when this peer is still showing as its own id, so a listing can offer to name it. */
+export function isUnnamed(p: PeerAlias): boolean {
+  return !isNamed(p);
 }
 
 export function forgetPeer(alias: string): boolean {
