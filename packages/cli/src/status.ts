@@ -161,8 +161,19 @@ export function channelLines(args: {
   signalUrl?: string;
   /** What to do about a channel that is down. Omitted, nothing is suggested. */
   remedy?: string;
+  /**
+   * Peer id -> what YOU call that peer, from this machine's own address book.
+   *
+   * 🔴 Passed in rather than read here. This module renders and does not touch the disk, which
+   * is what lets `mcp.ts` and `cli.ts` share it; reading `peers.json` from inside would put a
+   * filesystem dependency into the one function both runtimes call. Unknown peers are simply
+   * absent, and a peer id alone is still a complete answer.
+   */
+  labels?: Record<string, string>;
+  /** Invite code -> who you sent it to, when `riddler invite --to` recorded one. */
+  recipients?: Record<string, string>;
 }): string[] {
-  const { name, roomId, root, probe, invites, signalUrl, remedy } = args;
+  const { name, roomId, root, probe, invites, signalUrl, remedy, labels, recipients } = args;
   const lines: string[] = [];
 
   /**
@@ -205,6 +216,10 @@ export function channelLines(args: {
           const d = probe.detail?.[peer];
           return [
             bold(peer),
+            // Your own name for them, in its own column so a long contact note cannot push
+            // the connection mode off to the right. Empty for a peer nobody has named, and
+            // `columns` holds the column so the rows below still line up.
+            labels?.[peer] === undefined ? "" : cyan(labels[peer]),
             mode === "direct" ? green(mode) : yellow(mode),
             d?.address ?? "",
             d?.since === null || d?.since === undefined ? "" : dim(`up ${duration(d.since)}`),
@@ -231,6 +246,9 @@ export function channelLines(args: {
           cyan(i.code),
           i.live ? green("live") : red("purged"),
           i.redeemedAt !== null ? dim("used") : dim("never used"),
+          // "never used" on its own does not say whether that matters. With a recipient it
+          // reads as a fact about a person — you sent Andrew a code and he has not joined.
+          recipients?.[i.code] === undefined ? "" : dim(`to ${recipients[i.code]}`),
         ]),
       );
       rows.forEach((line, i) => lines.push(subRow(i === 0 ? "invites" : "", line)));

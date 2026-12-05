@@ -43,7 +43,7 @@ bug that lets a third party in are all firmly **in scope**.
 ### Out of scope
 
 - A peer you admitted behaving badly. Remove them.
-- Denial of service against the public directory at `riddler.sh`. It is a donation-funded box;
+- Denial of service against the public directory at `openred.space/riddler`. It is a donation-funded box;
   please do not.
 - Anything requiring an attacker to already have local access to the machine, or to the
   operator's `~/.local/state/riddler` directory, which holds device keys by design.

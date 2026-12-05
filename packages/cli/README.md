@@ -10,7 +10,7 @@ be handed to a machine you are not sitting at.
 **Free and open source, Apache-2.0.** Source, issues and the server:
 **https://github.com/michaelhairetis/riddler**
 
-**Website and docs: https://riddler.sh**
+**Website and docs: https://openred.space/riddler**
 
 ## Install
 
@@ -70,7 +70,7 @@ Whoever holds the invite code is in. There is nothing for anyone to approve, and
 UUID is ever typed by a person. `riddler remove <peer>` and `riddler invite revoke <code>`
 are the way back out.
 
-Full command reference: https://riddler.sh/docs.html
+Full command reference: https://openred.space/riddler/docs.html
 
 ## What the server does and does not hold
 
@@ -85,7 +85,7 @@ Traffic between two connected peers prefers a direct WebRTC data channel and fal
 relaying ciphertext when a direct path cannot be negotiated. Relaying is not storing: the
 server cannot read what passes through it either way.
 
-**You do not have to use ours.** The public directory at riddler.sh is free and runs on
+**You do not have to use ours.** The public directory at openred.space/riddler is free and runs on
 donations. The server is in the same repository under the same licence, so you can run your
 own for your company and nothing you do touches anyone else's infrastructure. See
 [docs/self-hosting.md](https://github.com/michaelhairetis/riddler/blob/main/docs/self-hosting.md).

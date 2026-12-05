@@ -1,6 +1,6 @@
 # Running your own Riddler directory
 
-The public directory at `riddler.sh` is free and runs on donations. You do not have to use it,
+The public directory at `openred.space/riddler` is free and runs on donations. You do not have to use it,
 and for a company you probably should not: a private directory means your peer names, your
 invite codes and your rendezvous traffic never touch anybody else's machine.
 

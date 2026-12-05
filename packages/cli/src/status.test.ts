@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isNewer, updateNotice } from "./status.js";
+import { channelLines, isNewer, updateNotice } from "./status.js";
 import { configureColor } from "./style.js";
 
 describe("knowing an update exists", () => {
@@ -45,5 +45,61 @@ describe("knowing an update exists", () => {
     const notice = updateNotice("0.1.9", "0.2.0");
     expect(notice).toContain("0.2.0");
     expect(notice).toContain("riddler update");
+  });
+});
+
+/**
+ * The rendered channel block.
+ *
+ * `channelLines` is the one function both runtime entry points call, so a label that appeared
+ * in the CLI and not in the MCP tool would be the same drift that made this module necessary.
+ * Colour is forced off: these assert on text.
+ */
+describe("a channel block, as both entry points render it", () => {
+  configureColor(["--no-color"]);
+
+  const live = {
+    live: true as const,
+    peers: { "andrew-box": "direct", "dave-wk": "relayed" },
+    detail: {
+      "andrew-box": { mode: "direct", since: Date.now() - 60_000, address: "203.0.113.9:51174", rtt: null },
+    },
+  };
+
+  const base = {
+    name: "riddler-test",
+    roomId: "11111111-2222-3333-4444-555555555555",
+    root: "/home/you/work",
+    probe: live,
+    invites: [{ code: "RDL1-C4V32DDD", roomId: "11111111-2222-3333-4444-555555555555", live: true, redeemedAt: null }],
+  };
+
+  it("puts your own name for a peer beside its id", () => {
+    const text = channelLines({ ...base, labels: { "andrew-box": "Andrew <andrew@example.com>" } }).join("\n");
+    expect(text).toContain("andrew-box");
+    expect(text).toContain("Andrew <andrew@example.com>");
+  });
+
+  it("prints a peer nobody has named, rather than hiding it", () => {
+    // An unnamed peer is the ordinary state right after somebody joins. Dropping it from the
+    // view would make the arrival invisible until the operator happened to name it.
+    const text = channelLines({ ...base, labels: {} }).join("\n");
+    expect(text).toContain("dave-wk");
+    expect(text).toContain("relayed");
+  });
+
+  it("says who an unused invite went to, which is the fact that makes it readable", () => {
+    const text = channelLines({ ...base, recipients: { "RDL1-C4V32DDD": "andrew@example.com" } }).join("\n");
+    expect(text).toContain("never used");
+    expect(text).toContain("to andrew@example.com");
+  });
+
+  it("holds the label column so rows still line up when only some peers are named", () => {
+    // `columns` pads by printed width and must keep an empty cell's column, or the peer that
+    // has no label shunts its connection mode under the named peer's label.
+    const lines = channelLines({ ...base, labels: { "andrew-box": "Andrew" } });
+    const rows = lines.filter((l) => l.includes("direct") || l.includes("relayed"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.indexOf("direct")).toBe(rows[1]!.indexOf("relayed"));
   });
 });

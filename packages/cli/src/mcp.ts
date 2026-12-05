@@ -43,7 +43,7 @@ import { canvasDir, pairedCanvases, roomForCanvas, type CanvasRoom } from "./can
 import { RiddlerClient, loadConfig, saveConfig } from "./client.js";
 import { serveControl } from "./control.js";
 import { acquireRoomLock, type RoomLock } from "./lock.js";
-import { listPeers, resolvePeer } from "./peers.js";
+import { inviteRecipients, listPeers, peerLabels, rememberSeen, resolvePeer } from "./peers.js";
 import { auditPath, loadTrust } from "./state.js";
 /**
  * 🔴 `status.ts` paints with `style.ts`, which is OFF until something calls `configureColor`.
@@ -525,6 +525,32 @@ export function buildServer(): McpServer {
       ]);
       const signal = ice?.signalUrl ?? config.signalUrl;
 
+      /**
+       * 🔴 The operator's own names for their peers, shown here as well as in the CLI.
+       *
+       * One machine must not give two different answers to the same question depending on
+       * whether the operator typed the command or asked their agent — that was the defect
+       * `status.ts` was extracted to fix, and a label that appeared in one view and not the
+       * other would be the same defect again in a smaller form.
+       */
+      const labels = peerLabels();
+      const sentTo = Object.fromEntries(
+        Object.entries(inviteRecipients()).map(([code, r]) => [code, r.to]),
+      );
+      try {
+        const seen = [
+          ...(active === null ? [] : [[active.room.roomId, active.snapshot()] as const]),
+          ...(here !== null && hereProbe !== null ? [[here.roomId, hereProbe] as const] : []),
+          ...others.map((r, i) => [r.roomId, probes[i]] as const),
+        ];
+        for (const [roomId, probe] of seen) {
+          if (probe === undefined || probe === null || !probe.live) continue;
+          for (const peer of Object.keys(probe.peers)) rememberSeen(peer, roomId);
+        }
+      } catch {
+        /* the address book is a convenience; status is not */
+      }
+
       lines.push("", ...heading("THIS FOLDER"), `  ${canvas}`);
       if (active === null) {
         lines.push("", notPaired());
@@ -538,6 +564,8 @@ export function buildServer(): McpServer {
               probe: hereProbe,
               invites,
               ...(signal === undefined ? {} : { signalUrl: signal }),
+              labels,
+              recipients: sentTo,
             }),
           );
         }
@@ -550,6 +578,8 @@ export function buildServer(): McpServer {
             probe: active.snapshot(),
             invites,
             ...(signal === undefined ? {} : { signalUrl: signal }),
+            labels,
+            recipients: sentTo,
           }),
         );
         const members = await active.members().catch(() => []);
@@ -577,6 +607,8 @@ export function buildServer(): McpServer {
               probe: probes[index] ?? { live: false, reason: "not probed" },
               invites,
               ...(signal === undefined ? {} : { signalUrl: signal }),
+              labels,
+              recipients: sentTo,
               // Not `riddler attach`: an agent session in that folder opens the channel by
               // itself, which is the ordinary way back up and needs no command at all.
               remedy: `open an agent session in that folder, or run: riddler attach ${room.name}`,

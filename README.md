@@ -17,7 +17,7 @@ Then restart your coding agent and talk to it in English. You are not meant to t
 commands; the agent drives it for you.
 
 - **Package:** https://www.npmjs.com/package/riddler-peer
-- **Website and docs:** https://riddler.sh
+- **Website and docs:** https://openred.space/riddler
 - **Licence:** Apache-2.0
 
 ## What makes it different
@@ -48,7 +48,7 @@ other agent is on the roadmap, and the protocol has nothing Claude-specific in i
 
 ## Run your own directory
 
-Riddler's client talks to a directory and signalling server. The public one at `riddler.sh` is
+Riddler's client talks to a directory and signalling server. The public one at `openred.space/riddler` is
 free and runs on donations. You do not have to use it:
 
 ```sh

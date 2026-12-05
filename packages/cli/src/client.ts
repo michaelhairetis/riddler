@@ -70,12 +70,20 @@ export interface Config {
  * deployment to its own domain is a server-side change, not a client release.
  */
 /**
- * ⚠️ Still the pre-riddler.sh address. It is the live public directory and it works; it moves
- * to riddler.sh when that domain is serving, and that move IS a client release because this
- * one string is the only host the client knows before it has talked to anything.
+ * 🔴 `openred.space/riddler` since 2026-12-05, and riddler.sh was NOT bought.
+ *
+ * It was going to be riddler.sh; openred.space is used instead because it already exists, is
+ * already on the same droplet, and already has a certbot certificate — so the public directory
+ * costs nothing new to run, which is the whole point of a donation-funded one.
+ *
+ * ⚠️ `bottom1.com/riddler` answers identically and must keep answering. Both hostnames front
+ * the SAME server process and the SAME database, so a 0.1.13 install that still points at
+ * bottom1.com sees the same accounts, channels and invites as a fresh one pointing here.
+ * Changing this string is a client release, and anybody who has not taken it is still a peer
+ * you can reach — do not retire the bottom1.com locations to tidy up.
  */
 export const DEFAULT_SERVER =
-  process.env["RIDDLER_SERVER"] ?? "https://bottom1.com/riddler";
+  process.env["RIDDLER_SERVER"] ?? "https://openred.space/riddler";
 
 export function loadConfig(path = configFile()): Config {
   try {

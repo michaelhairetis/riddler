@@ -8,8 +8,10 @@
  */
 
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, watchFile, unwatchFile, writeFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -22,7 +24,20 @@ import { LoopbackHub } from "@riddler/transport";
 import { ApiError, DEFAULT_SERVER, RiddlerClient, loadConfig, saveConfig } from "./client.js";
 import { acquireRoomLock, type RoomLock } from "./lock.js";
 import { NoSessionError, callControl, serveControl, type ControlResponse } from "./control.js";
-import { currentSession, forgetPeer, listPeers, rememberPeer, resolvePeer, roomForPeer, roomForPeerHere } from "./peers.js";
+import {
+  aliasTakenBy,
+  currentSession,
+  forgetPeer,
+  inviteRecipients,
+  listPeers,
+  peerLabels,
+  rememberInviteSentTo,
+  rememberPeer,
+  rememberSeen,
+  resolvePeer,
+  roomForPeer,
+  roomForPeerHere,
+} from "./peers.js";
 import { auditPath, loadTrust, saveTrust, trustPath } from "./state.js";
 import { parseMentions, recipients, roomFor } from "./mentions.js";
 import { setupAgents } from "./setup-agent.js";
@@ -32,12 +47,13 @@ import {
   duration,
   formatLimits,
   headRow,
+  heading,
   isNewer,
   latestVersion,
   probeChannel,
   updateNotice,
 } from "./status.js";
-import { bold, boldRed, configureColor, cyan, dim, green, red, yellow } from "./style.js";
+import { bold, boldRed, columns, configureColor, cyan, dim, green, red, yellow } from "./style.js";
 
 const USAGE = `riddler — peer-to-peer collaboration between coding agents
 
@@ -69,8 +85,16 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
     riddler close <room|peer>           Close the channel open on this machine
     riddler leave <room-id>             Leave a room for good
 
+  Who you are connected with
+    riddler list                        Everyone: connected now, seen before, and the
+                                        invites you sent that nobody has used yet
+    riddler peer add "<name>" <peer-id> Name a peer, so listings read in your words
+          --email <address>             ...and note how to reach them off riddler
+    riddler peer forget "<name>"        Forget one
+
   Controlling access
     riddler invite <room-id>            Issue a reusable invite code (never expires)
+          --to "<who>"                  Note locally who you sent it to
     riddler invite list                 Invite codes you have issued
     riddler invite revoke <code>        Purge one — the only way an invite dies
     riddler remove <peer>               Put somebody out of the channel (canvas only)
@@ -83,11 +107,6 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
           --agent claude|opencode       Which coding agent to deliver into (auto-detected)
           --opencode-url <url>          Where 'opencode serve' is listening
           --silent                      Deliver without waking the agent (opencode)
-
-  Naming peers (so you can say "my laptop" instead of an id)
-    riddler peer list                   Who you have named
-    riddler peer add "<name>" <peer-id> Name a peer
-    riddler peer forget "<name>"        Forget one
 
   Talking to a peer (needs a channel open in another terminal)
     riddler peers <room-id>             Who is connected, and direct or relayed
@@ -186,15 +205,21 @@ async function cmdSignup(argv: string[]): Promise<void> {
   out(`Account created for ${email}.`);
   out(`  account id: ${account.id}`);
   out();
-  out("Next: subscribe, then run `riddler register <peer-name>` on each machine.");
+  // 🔴 This said "Next: subscribe, then run riddler register" until 2026-12-05, five days
+  // after the last of the billing code was deleted. It was the first line a new operator ever
+  // saw, and it sent them looking for a checkout that does not exist, on a project whose
+  // front page says there is nothing to buy. Nothing gates registration now.
+  out("Next, on each machine you want on a channel:");
+  out(`  ${cyan("riddler register <a-name-for-this-machine>")}`);
 }
 
 /**
- * Attaches this machine to an account the platform owner already created.
+ * Attaches this machine to an account that already exists, using a one-time claim code.
  *
- * With zero free seats, this is the normal path: the owner runs `riddler-admin grant`, which
- * prints a one-time code, and the customer runs this. `signup` is for self-serve, which does
- * not exist yet.
+ * Still the right command for a SECOND machine on one account, and for a private directory
+ * whose operator creates accounts with `riddler-admin grant` rather than letting people sign
+ * themselves up. On the public directory `signup` is the normal path and needs nobody's
+ * permission.
  */
 async function cmdLogin(argv: string[]): Promise<void> {
   const code = argv[0];
@@ -210,6 +235,25 @@ async function cmdLogin(argv: string[]): Promise<void> {
   out("Next: riddler register <a-name-for-this-machine>");
 }
 
+/**
+ * A replacement peer name to offer when the one asked for is taken.
+ *
+ * Suffixes rather than numbers: `work-laptop-2` is the name the NEXT person to collide will
+ * also be offered, so it just moves the collision one step along. The machine's own hostname
+ * is the thing most likely to be unique to its owner and is already in front of them in every
+ * shell prompt.
+ */
+function suggestPeerName(wanted: string): string {
+  const host = hostname()
+    .toLowerCase()
+    .replace(/\..*$/, "")
+    .replace(/[^a-z0-9-]/g, "");
+  if (host.length > 0 && !wanted.toLowerCase().includes(host)) return `${wanted}-${host}`;
+  // No usable hostname, or it is already in the name that collided. Four hex characters is
+  // short enough to read out and long enough that two colleagues will not both land on it.
+  return `${wanted}-${randomBytes(2).toString("hex")}`;
+}
+
 async function cmdRegister(argv: string[]): Promise<void> {
   const peerId = argv[0];
   if (peerId === undefined) fail("register needs a peer name, e.g. `riddler register mike-laptop`");
@@ -222,7 +266,29 @@ async function cmdRegister(argv: string[]): Promise<void> {
   const published = Buffer.from(publishKeyPackage(identity)).toString("base64");
 
   const client = new RiddlerClient(config.serverUrl);
-  const { device } = await client.registerDevice(config.accountId, peerId, peerId, published);
+  /**
+   * 🔴 A peer name is unique across the WHOLE directory, not per account.
+   *
+   * It has to be: a peer id is how one account addresses a machine belonging to a different
+   * account, so two `work-laptop`s on one directory would be unroutable. The consequence only
+   * shows up on a shared public directory, where the obvious names are the ones everybody
+   * reaches for, and a colleague registering on the same afternoon met a bare
+   * `peer id already registered: work-laptop` with nothing to do about it.
+   *
+   * The name is local in every way that matters to its owner, so a suffix costs them nothing.
+   */
+  const { device } = await client
+    .registerDevice(config.accountId, peerId, peerId, published)
+    .catch((error: unknown) => {
+      if (error instanceof ApiError && /already registered/i.test(error.message)) {
+        fail(
+          `the name "${peerId}" is taken on ${config.serverUrl}`,
+          `peer names are unique across the whole directory, not just your account. ` +
+            `Try something only you would pick: riddler register ${suggestPeerName(peerId)}`,
+        );
+      }
+      throw error;
+    });
   const { token, expiresAt } = await client.createSession(device.id);
 
   saveConfig({ ...config, deviceId: device.id, peerId, token, tokenExpiresAt: expiresAt });
@@ -259,9 +325,11 @@ async function statusBody(): Promise<void> {
   out(bold(`riddler ${version()}`));
   out();
   out(headRow("server", config.serverUrl));
-  // Points at `login`, not `signup`: with zero free seats a self-serve signup produces an
-  // account that cannot open a room, so sending a new machine there is a dead end.
-  out(headRow("account", config.email ?? yellow("(none — run: riddler login <claim-code>)")));
+  // 🔴 Points at `signup`, not `login`. It was the other way round while there were zero free
+  // seats and a self-serve signup produced an account that could not open a room: sending a
+  // new machine there was a dead end. Signup is now the ordinary path and works immediately,
+  // and `login` needs a claim code that nobody on the public directory has.
+  out(headRow("account", config.email ?? yellow("(none — run: riddler signup <your-email>)")));
   out(headRow("device", config.peerId ?? yellow("(none — run: riddler register <peer-name>)")));
 
   if (config.token === undefined) return;
@@ -303,6 +371,16 @@ async function statusBody(): Promise<void> {
 
   const signal = ice?.signalUrl ?? config.signalUrl;
   if (signal !== undefined) out(headRow("signal", signal));
+
+  // Anybody connected right now goes into the address book, so `riddler list` can name them
+  // later without the operator having to dig a peer id out of scrollback. Naming is never
+  // overwritten; this only ever adds placeholders and a last-seen time.
+  noteSeenPeers(rooms, probes);
+  const labels = peerLabels();
+  const sentTo = Object.fromEntries(
+    Object.entries(inviteRecipients()).map(([code, r]) => [code, r.to]),
+  );
+
   out();
   out(bold("channels"));
   rooms.forEach(([id, room], index) => {
@@ -315,10 +393,35 @@ async function statusBody(): Promise<void> {
       invites,
       ...(signal === undefined ? {} : { signalUrl: signal }),
       remedy: `riddler attach ${room.name}`,
+      labels,
+      recipients: sentTo,
     })) {
       out(line);
     }
   });
+}
+
+/**
+ * Files every peer a probe found into the address book.
+ *
+ * 🔴 Wrapped in a try/catch that swallows: a read-only state directory must not take down
+ * `status`, which is the command somebody runs precisely when the machine is misbehaving.
+ * Losing the bookkeeping is a nuisance; losing the only view of whether the channel is up is
+ * the defect this command was built to fix.
+ */
+function noteSeenPeers(
+  rooms: [string, { name: string; root: string }][],
+  probes: Awaited<ReturnType<typeof probeChannel>>[],
+): void {
+  try {
+    rooms.forEach(([id], index) => {
+      const probe = probes[index];
+      if (probe === undefined || !probe.live) return;
+      for (const peer of Object.keys(probe.peers)) rememberSeen(peer, id);
+    });
+  } catch {
+    /* the address book is a convenience; status is not */
+  }
 }
 
 async function cmdPreflight(argv: string[]): Promise<void> {
@@ -392,6 +495,9 @@ async function cmdOpen(argv: string[]): Promise<void> {
   // "open a new channel with andrew" - issue the invite here so the operator is handed
   // something to send rather than a second command to remember.
   const invite = await client.invite(room.id);
+  // The operator has just said who this is for, so `riddler list` should not have to ask again.
+  // Local note only; the directory is never told who a code was meant for.
+  rememberInviteSentTo(invite.code, room.id, withPeer);
   out(`Send this to ${withPeer} however you like - SMS, email, chat.`);
   out(`It does not expire, and they can reuse it to rejoin after a restart:`);
   out();
@@ -414,11 +520,19 @@ async function cmdInvite(argv: string[]): Promise<void> {
   const { client } = session();
   const invite = await client.invite(roomId, flag(argv, "for"));
 
+  // 🔴 `--to` is recorded HERE and sent nowhere. The directory is deliberately not told who an
+  // invite was meant for: it is a bearer credential, and a server that knew the intended
+  // recipient of every code would be keeping the social graph this project exists to not keep.
+  // Locally it is the difference between "never used" and "Andrew has not joined yet".
+  const to = flag(argv, "to");
+  if (to !== undefined) rememberInviteSentTo(invite.code, roomId, to);
+
   out("Send this to your peer by any channel you like. It carries no key material, does not");
   out("expire, and stays usable so they can rejoin after a restart:");
   out();
   out(`    riddler join ${invite.code} <their-directory>`);
   out();
+  if (to !== undefined) out(`Noted as sent to ${to}. ${dim("That note stays on this machine.")}`);
   // No approval line here on purpose. Whoever holds this code is in, because deciding who to
   // send it to IS the decision. The two levers that remain are both listed.
   out("They are in as soon as they run it - you will see them arrive on the channel.");
@@ -439,9 +553,11 @@ async function cmdInviteAdmin(argv: string[]): Promise<void> {
   if (sub === "list") {
     const invites = await client.listInvites();
     if (invites.length === 0) return out("You have not issued any invites.");
+    const sent = inviteRecipients();
     for (const i of invites) {
       out(`  ${i.code}  ${i.live ? "live   " : "purged "}  room ${i.roomId}` +
-          (i.redeemedAt !== null ? "  (used)" : "  (never used)"));
+          (i.redeemedAt !== null ? "  (used)" : "  (never used)") +
+          (sent[i.code] === undefined ? "" : `  to ${sent[i.code]!.to}`));
     }
     return;
   }
@@ -867,6 +983,8 @@ async function main(): Promise<void> {
     case "remove": return cmdRemove(rest);
     case "peers": return cmdPeers(rest);
     case "peer": return cmdPeer(rest);
+    case "list":
+    case "who": return cmdList();
     case "close": return cmdClose(rest);
     case "send": return cmdSend(rest);
     case "tell": return cmdTell(rest);
@@ -1461,23 +1579,44 @@ function cmdPeer(argv: string[]): void {
     const peers = listPeers();
     if (peers.length === 0) {
       out("No peers named yet.");
-      out("  After approving someone, name them:  riddler peer add <name> <peer-id>");
+      out("  Once somebody joins a channel they appear in:  riddler list");
+      out("  Then name them:  riddler peer add <name> <peer-id>");
       return;
     }
     for (const peer of peers) {
       const where = peer.rooms.length === 0 ? "(no channel)" : peer.rooms[0];
-      out(`${peer.alias.padEnd(20)} ${peer.peerId.padEnd(22)} ${where}`);
+      // An auto-recorded peer has its own id in the alias slot, which would print as though
+      // somebody had chosen that name. Say so instead.
+      const shown = peer.auto === true ? "(unnamed)" : peer.alias;
+      const contact = peer.email === undefined ? "" : `  ${peer.email}`;
+      out(`${shown.padEnd(20)} ${peer.peerId.padEnd(22)} ${where}${contact}`);
     }
     return;
   }
 
   if (action === "add") {
-    const [alias, peerId, roomId] = rest;
+    // `--email` may appear anywhere, so the positional arguments are taken from what is left
+    // after the flags are stripped. Without this, `peer add "Andrew" a-laptop --email x@y`
+    // reads "--email" as the room id and silently files the peer under a channel called
+    // "--email", where nothing can ever find it again.
+    const positional = rest.filter((a, i) => !a.startsWith("--") && !rest[i - 1]?.startsWith("--"));
+    const [alias, peerId, roomId] = positional;
+    const email = flag(argv, "email");
     if (alias === undefined || peerId === undefined) {
-      fail('usage: riddler peer add "<name>" <peer-id> [room-id]');
+      fail('usage: riddler peer add "<name>" <peer-id> [room-id] [--email <address>]');
     }
-    const saved = rememberPeer(alias, peerId, roomId);
+    // Refuse to repoint a name that already means somebody else. Allowing it loses the old
+    // peer's entry and silently redirects every later `tell` and `ask` to the new machine.
+    const taken = aliasTakenBy(alias, peerId);
+    if (taken !== null) {
+      fail(
+        `"${alias}" already means ${taken}`,
+        `pick another name, or drop that one first: riddler peer forget "${alias}"`,
+      );
+    }
+    const saved = rememberPeer(alias, peerId, roomId, email);
     out(`"${saved.alias}" now means ${saved.peerId}.`);
+    if (saved.email !== undefined) out(`  contact: ${saved.email}  ${dim("(kept on this machine only)")}`);
     return;
   }
 
@@ -1489,6 +1628,139 @@ function cmdPeer(argv: string[]): void {
   }
 
   fail("usage: riddler peer <list|add|forget> ...");
+}
+
+/**
+ * `riddler list` — who you are connected with.
+ *
+ * 🔴 The question this answers had no command. `riddler peers <room-id>` needed a room id and
+ * only worked while that one channel was attached; `riddler peer list` showed the names the
+ * operator had typed in by hand, which was usually nothing, because naming a peer needs a peer
+ * id that only ever appeared in scrollback. So "who am I connected with" was answerable only
+ * by reading back through a terminal.
+ *
+ * Three groups, because they are three different facts and only the first is about right now:
+ * who is connected at this moment, everyone this machine has ever seen, and the invites you
+ * handed out that nobody has redeemed. The last one is the common case at the start — you sent
+ * three colleagues a code and want to know which of them has got round to it.
+ *
+ * Names are local. Nothing in this view has been near the directory except the invite list.
+ */
+async function cmdList(): Promise<void> {
+  const config = loadConfig();
+  const rooms = Object.entries(config.rooms ?? {});
+  const roomName = (id: string): string => config.rooms?.[id]?.name ?? id.slice(0, 8);
+
+  /**
+   * Probes are local, the invite listing is a network round trip, and they run together.
+   *
+   * 🔴 The invites are fetched BEFORE deciding whether there is anything to show. They used to
+   * be fetched last, after an early return for "no peers and nobody named" — so the state
+   * immediately after inviting your first colleague, when the only fact worth reporting is
+   * that a code is out and unredeemed, printed "you are not connected with anybody yet" and
+   * nothing else. That is the exact moment somebody runs this command.
+   */
+  const client =
+    config.token === undefined ? null : new RiddlerClient(config.serverUrl, config.token);
+  const [probes, invites] = await Promise.all([
+    Promise.all(rooms.map(async ([id]) => await probeChannel(id))),
+    client === null ? Promise.resolve(null) : client.listInvites().catch(() => "unreachable" as const),
+  ]);
+  noteSeenPeers(rooms, probes);
+
+  const sent = inviteRecipients();
+  const waiting =
+    invites === null || invites === "unreachable"
+      ? []
+      : invites.filter((i) => i.live && i.redeemedAt === null);
+
+  /** Peer id -> how it is connected right now, on whichever channel it is connected through. */
+  const live = new Map<string, { mode: string; room: string; since: number | null; address: string | null }>();
+  rooms.forEach(([id], index) => {
+    const probe = probes[index];
+    if (probe === undefined || !probe.live) return;
+    for (const [peer, mode] of Object.entries(probe.peers)) {
+      const d = probe.detail?.[peer];
+      live.set(peer, { mode, room: roomName(id), since: d?.since ?? null, address: d?.address ?? null });
+    }
+  });
+
+  const known = listPeers();
+  out(bold(`riddler ${version()}`));
+
+  if (known.length === 0 && live.size === 0 && waiting.length === 0) {
+    out();
+    out(dim("You are not connected with anybody yet, and nobody has been named."));
+    out();
+    out(`  ${cyan("riddler open --with \"andrew\"")}   share this folder and print a code to send them`);
+    out(`  ${cyan("riddler join <code>")}            accept a code somebody sent you`);
+    return;
+  }
+
+  if (live.size > 0) {
+    out();
+    for (const line of heading("CONNECTED NOW")) out(line);
+    const rows = columns(
+      [...live.entries()].map(([peer, l]) => [
+        bold(peer),
+        peerLabels()[peer] === undefined ? dim("(unnamed)") : cyan(peerLabels()[peer]!),
+        l.mode === "direct" ? green(l.mode) : yellow(l.mode),
+        l.room,
+        l.address ?? "",
+        l.since === null ? "" : dim(`up ${duration(l.since)}`),
+      ]),
+    );
+    for (const row of rows) out(`  ${row}`);
+  }
+
+  // Everyone else: named, or seen before and gone. A peer that is connected right now is in
+  // the group above and is not repeated here.
+  const resting = known.filter((p) => !live.has(p.peerId));
+  if (resting.length > 0) {
+    out();
+    for (const line of heading("NOT CONNECTED")) out(line);
+    const rows = columns(
+      resting.map((p) => [
+        bold(p.peerId),
+        p.auto === true
+          ? dim("(unnamed)")
+          : cyan(p.email === undefined ? p.alias : `${p.alias} <${p.email}>`),
+        p.rooms.length === 0 ? dim("(no channel)") : p.rooms.map(roomName).join(", "),
+        p.lastSeen === undefined ? dim("never seen connected") : dim(`last seen ${duration(p.lastSeen)} ago`),
+      ]),
+    );
+    for (const row of rows) out(`  ${row}`);
+
+    // The fix is printed with the gap. An unnamed peer is the normal state right after
+    // somebody joins, and the command to fix it needs a peer id nobody wants to retype.
+    const unnamed = resting.filter((p) => p.auto === true);
+    if (unnamed.length > 0) {
+      out();
+      // A placeholder, not a plausible name: a concrete one reads better right up until it
+      // collides with a name already in this list, and repointing a name is refused.
+      out(`  ${dim("name one:")} ${cyan(`riddler peer add "<your-name-for-them>" ${unnamed[0]!.peerId} --email <their-email>`)}`);
+    }
+  }
+
+  // Invites nobody has used. The directory half is optional: a listing of your own peers,
+  // which is entirely local, must not fail because the network is down.
+  if (invites === "unreachable") {
+    out();
+    out(`  ${red("could not reach the directory, so outstanding invites are unknown")}`);
+    return;
+  }
+  if (waiting.length > 0) {
+    out();
+    for (const line of heading("SENT, NOT YET JOINED")) out(line);
+    const rows = columns(
+      waiting.map((i) => [
+        cyan(i.code),
+        sent[i.code] === undefined ? dim("(no note of who)") : `to ${sent[i.code]!.to}`,
+        roomName(i.roomId),
+      ]),
+    );
+    for (const row of rows) out(`  ${row}`);
+  }
 }
 
 /**

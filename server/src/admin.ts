@@ -2,12 +2,16 @@
 /**
  * Operator-side administration, run on the server box.
  *
- * Decision #7 is zero free seats, which makes the comp-invite path the only way a new
- * account enters the system — so it needs a real tool rather than hand-edited SQL
- * (ARCHITECTURE-DIAGRAMS.md §5.9). It is also how an account is entitled before Stripe
- * exists, which is what a live test needs.
+ * 🔴 This is for a PRIVATE directory. The public one has open signup, so nothing here is on
+ * the path of an ordinary account: `riddler signup` creates it enabled and that is the end of
+ * it. An operator who runs their own directory with `RIDDLER_OPEN_SIGNUP=0` enables accounts
+ * one at a time, and this is the tool for it rather than hand-edited SQL
+ * (ARCHITECTURE-DIAGRAMS.md §5.9).
  *
- *   riddler-admin grant mike@example.com pro 365
+ * Decision #7 was zero free seats, when every account arrived this way. That is history; the
+ * command survives because refusing strangers is a legitimate thing to want from your own box.
+ *
+ *   riddler-admin grant mike@example.com open
  *   riddler-admin revoke mike@example.com
  *   riddler-admin list
  */

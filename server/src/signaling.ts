@@ -3,8 +3,9 @@
  *
  * ARCHITECTURE-DIAGRAMS.md §1.2: nothing on the internet tells peer A where peer B is, and
  * two peers behind NAT cannot call each other without a third party observing both external
- * mappings and telling them to punch simultaneously. That is this file, and it is why a
- * subscription is defensible.
+ * mappings and telling them to punch simultaneously. That is this file, and it is the one
+ * part of riddler that somebody has to run. It is why the public directory takes donations,
+ * and why running your own is a first-class path rather than an afterthought.
  *
  * 🔴 It relays SDP and ICE. It never sees a riddler envelope, and must never be given a
  * reason to — the data plane is peer-to-peer and encrypted above this layer.
@@ -166,7 +167,9 @@ export class SignalingServer {
 
     const authorize = this.options.authorize ?? (() => true);
     if (!(await authorize({ peerId, roomId, token }))) {
-      // The entitlement choke point: no subscription, no new session (§3.2 gate 3).
+      // §3.2 gate 3. On the public directory every account is enabled, so this never
+      // fires; on a directory whose operator set RIDDLER_OPEN_SIGNUP=0 it is how an
+      // account nobody has granted is kept out.
       this.send(socket, { type: "error", message: "not entitled" });
       socket.close();
       return;

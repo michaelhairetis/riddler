@@ -95,7 +95,7 @@ export function normaliseCode(raw: string): string {
  *
  * Peers, invites and rooms were briefly priced (personal got 3 peers in 1 room), then flattened
  * to one paid tier, and are now simply free: riddler is an open source project and the public
- * directory at riddler.sh runs on donations. A peer costs a row and a rendezvous handshake.
+ * directory at openred.space/riddler runs on donations. A peer costs a row and a rendezvous handshake.
  *
  * `none` survives for exactly one reason: an operator running a PRIVATE directory needs a way
  * to say no. See `createAccount`.
