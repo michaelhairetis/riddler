@@ -71,6 +71,48 @@ describe("onboarding over HTTP", () => {
     expect(view.body["canvas"]).toBe("mike-1");
   });
 
+  /**
+   * A device publishes a fresh MLS key package every time it opens a channel, because the
+   * private half is never written to disk. Without this route the key in the directory is
+   * the one from `register`, whose private half died with that process, and every attempt
+   * to add that peer to a group produces a welcome nobody can open.
+   */
+  it("republishes this device's key package, and the fingerprint moves with it", async () => {
+    const mike = await onboard("mike@example.com", "mike-1");
+    const before = (await call("GET", "/v1/devices/mike-1/key", { token: mike.token })).body;
+
+    const updated = await call("PUT", "/v1/devices/me/key", {
+      token: mike.token,
+      body: { keyPackage: key("mike-1-second") },
+    });
+    expect(updated.status).toBe(200);
+
+    const after = (await call("GET", "/v1/devices/mike-1/key", { token: mike.token })).body;
+    expect(after["keyPackage"]).toBe(key("mike-1-second"));
+    expect(after["keyPackage"]).not.toBe(before["keyPackage"]);
+    // It is the fingerprint OF the key, so a new key is a new fingerprint.
+    expect(after["fingerprint"]).not.toBe(before["fingerprint"]);
+    expect(updated.body["device"].fingerprint).toBe(after["fingerprint"]);
+  });
+
+  /** 🔴 No device id in the path: one account must not be able to rotate another's key. */
+  it("🔴 only ever republishes the caller's own key", async () => {
+    const mike = await onboard("mike@example.com", "mike-1");
+    const dana = await onboard("dana@example.com", "dana-1");
+    const danaBefore = (await call("GET", "/v1/devices/dana-1/key", { token: dana.token })).body["keyPackage"];
+
+    await call("PUT", "/v1/devices/me/key", { token: mike.token, body: { keyPackage: key("rotated") } });
+
+    expect((await call("GET", "/v1/devices/dana-1/key", { token: dana.token })).body["keyPackage"]).toBe(danaBefore);
+    expect((await call("GET", "/v1/devices/mike-1/key", { token: mike.token })).body["keyPackage"]).toBe(key("rotated"));
+  });
+
+  it("refuses a republish with no key", async () => {
+    const mike = await onboard("mike@example.com", "mike-1");
+    const bad = await call("PUT", "/v1/devices/me/key", { token: mike.token, body: {} });
+    expect(bad.status).toBe(400);
+  });
+
   it("🔴 answers 403, not 402, on a directory that is closed to new accounts", async () => {
     // This was Payment Required for as long as riddler was a subscription. Nothing is for
     // sale now, and a private directory refusing an account is a permission decision.

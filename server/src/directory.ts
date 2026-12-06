@@ -329,6 +329,27 @@ export class Directory {
     return { id, accountId, peerId, label, fingerprint: print };
   }
 
+  /**
+   * Replaces a device's published key package.
+   *
+   * 🔴 A device publishes a fresh one every time it opens a channel, because the private
+   * half is never written to disk — it is needed only to open the MLS welcome, and after
+   * that the saved group state carries the signature key. That is a deliberate trade: no
+   * long-lived private key file to leak or to go stale, at the cost of this route.
+   *
+   * The fingerprint moves with it, which is correct and worth saying out loud: it is the
+   * fingerprint OF the key, so a new key is a new fingerprint. A peer who writes one down
+   * to compare out of band will see it change when the other side reopens a channel.
+   */
+  updateKeyPackage(deviceId: string, keyPackage: Uint8Array): Device {
+    const existing = this.device(deviceId);
+    const print = fingerprint(keyPackage);
+    this.db
+      .prepare("UPDATE devices SET key_package = ?, fingerprint = ? WHERE id = ?")
+      .run(Buffer.from(keyPackage), print, deviceId);
+    return { ...existing, fingerprint: print };
+  }
+
   device(id: string): Device {
     const row = this.db
       .prepare("SELECT id, account_id, peer_id, label, fingerprint FROM devices WHERE id = ?")

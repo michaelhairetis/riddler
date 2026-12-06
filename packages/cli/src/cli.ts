@@ -50,6 +50,7 @@ import {
 } from "./peers.js";
 import { auditPath, loadTrust, saveTrust, trustPath } from "./state.js";
 import { parseMentions, recipients, roomFor } from "./mentions.js";
+import { secure } from "./secure.js";
 import { removeAgents, setupAgents } from "./setup-agent.js";
 import {
   PACKAGE,
@@ -1245,20 +1246,41 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
   // Direct peer-to-peer first; the already-open signalling socket carries anything the
   // network refuses to carry directly. Per peer, so one bad NAT does not downgrade the room.
   const { HybridTransport } = await import("@riddler/transport");
+  // Assigned once the group session exists; a peer that appears before then is picked up by
+  // `onPeerConnected` being idempotent, so nothing is missed.
+  let peerAppeared: (peer: string) => void = () => undefined;
   const wire = await HybridTransport.connect({
     self: peerId,
     roomId,
     url: signalUrl,
     ...(config.token === undefined ? {} : { token: config.token }),
     iceServers: ice.iceServers,
-    onModeChange: (peer, mode) => out(`  ${peer}: ${mode}`),
+    onModeChange: (peer, mode) => {
+      out(`  ${peer}: ${mode}`);
+      peerAppeared(peer);
+    },
     onLog: (line) => process.stderr.write(`  ${line}\n`),
   });
+
+  // 🔴 MLS goes on BEFORE the outbox, so what is queued for an absent peer is ciphertext.
+  // The other order would write the operator's plaintext to disk and seal it on the way
+  // out, which is a worse place for it than the wire ever was.
+  const secured = await secure({
+    wire,
+    client,
+    roomId,
+    peerId,
+    isCanvas: view.canvas === peerId,
+    stateDir: paths.dir,
+    onLog: (line) => out(`  ${line}`),
+  });
+  peerAppeared = secured.onPeerAppeared;
+  for (const peer of wire.peers()) peerAppeared(peer);
 
   // 🔴 The server stores nothing for an absent peer. Anything addressed to someone who is
   // not connected waits HERE, on this machine, and goes out when they appear. Without this
   // wrapper a message to a closed laptop is simply lost.
-  const transport = withOutbox(wire, roomId, {
+  const transport = withOutbox(secured.transport, roomId, {
     onLog: (line) => process.stderr.write(`  ${line}\n`),
   });
 
@@ -1347,7 +1369,9 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
         return {
           ok: true,
           kind: "status",
-          peers: transport.modes(),
+          // `wire`, not `transport`: the connection mode is a property of the socket,
+          // and MLS sits above it. The outbox and crypto wrappers forward only Transport.
+          peers: wire.modes(),
           room: roomId,
           canvas: view.canvas,
           since: channelSince,

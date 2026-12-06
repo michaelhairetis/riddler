@@ -258,6 +258,21 @@ export class RiddlerClient {
     );
   }
 
+  /**
+   * Publishes a fresh key package for this device, so a canvas can add it to an MLS group.
+   *
+   * Called on every channel open. The private half never touches disk, so the published key
+   * is only useful while the process that made it is alive — which is exactly when a canvas
+   * would be adding it.
+   */
+  publishKey(keyPackage: string) {
+    return this.request<{ device: { id: string; peerId: string; fingerprint: string } }>(
+      "PUT",
+      "/v1/devices/me/key",
+      { keyPackage },
+    );
+  }
+
   keyFor(peerId: string) {
     return this.request<{ peerId: string; fingerprint: string; keyPackage: string }>(
       "GET",

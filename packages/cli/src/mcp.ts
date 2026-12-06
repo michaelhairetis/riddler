@@ -44,6 +44,7 @@ import { RiddlerClient, loadConfig, saveConfig } from "./client.js";
 import { serveControl } from "./control.js";
 import { acquireRoomLock, type RoomLock } from "./lock.js";
 import { inviteRecipients, listPeers, peerLabels, rememberSeen, resolvePeer } from "./peers.js";
+import { secure } from "./secure.js";
 import { auditPath, loadTrust } from "./state.js";
 /**
  * 🔴 `status.ts` paints with `style.ts`, which is OFF until something calls `configureColor`.
@@ -85,7 +86,6 @@ class Channel {
     readonly peerId: string,
     private readonly node: RiddlerNode,
     private readonly watcher: Watcher,
-    private readonly transport: HybridTransport,
     private readonly client: RiddlerClient,
     private readonly lock: RoomLock,
     /**
@@ -145,18 +145,43 @@ class Channel {
       .catch(() => ({ iceServers: ["stun:stun.l.google.com:19302"], signalUrl: undefined }));
     const signalUrl = ice.signalUrl ?? config.signalUrl ?? config.serverUrl.replace(/^http/, "ws");
 
+    // Who owns the room decides who commits to the MLS group. Worth one call at open.
+    const canvas = await client
+      .room(room.roomId)
+      .then((view) => view.canvas)
+      .catch(() => undefined);
+
+    let peerAppeared: (peer: string) => void = () => undefined;
     const wire = await HybridTransport.connect({
       self: peerId,
       roomId: room.roomId,
       url: signalUrl,
       ...(config.token === undefined ? {} : { token: config.token }),
       iceServers: ice.iceServers,
-      onModeChange: (peer, mode) => log(`${peer}: ${mode}`),
+      onModeChange: (peer, mode) => {
+        log(`${peer}: ${mode}`);
+        peerAppeared(peer);
+      },
       onLog: (line) => log(line),
     });
 
+    // 🔴 The same wrapping as cli.ts, from the same module, in the same order. Both runtime
+    // entry points open a channel, so both must encrypt it; this one is the path an agent
+    // takes, which makes it the one that matters most.
+    const secured = await secure({
+      wire,
+      client,
+      roomId: room.roomId,
+      peerId,
+      isCanvas: canvas === peerId,
+      stateDir: paths.dir,
+      onLog: (line) => log(line),
+    });
+    peerAppeared = secured.onPeerAppeared;
+    for (const peer of wire.peers()) peerAppeared(peer);
+
     // Queued on this disk for a peer who is not connected; the server holds nothing.
-    const transport = withOutbox(wire, room.roomId, { onLog: (line) => log(line) });
+    const transport = withOutbox(secured.transport, room.roomId, { onLog: (line) => log(line) });
 
     const inbox: InboxEntry[] = [];
     const push = (from: string, kind: InboxEntry["kind"], text: string): void => {
@@ -250,7 +275,7 @@ class Channel {
           return {
             ok: true,
             kind: "status",
-            peers: transport.modes(),
+            peers: wire.modes(),
             room: room.roomId,
             canvas: view?.canvas ?? room.roomId,
             since,
@@ -263,7 +288,7 @@ class Channel {
       }
     });
 
-    return new Channel(room, peerId, node, watcher, transport, client, lock, control, inbox, wire, since, signalUrl);
+    return new Channel(room, peerId, node, watcher, client, lock, control, inbox, wire, since, signalUrl);
   }
 
   async members(): Promise<{ peerId: string; fingerprint: string }[]> {
@@ -272,7 +297,7 @@ class Channel {
   }
 
   modes(): Record<string, string> {
-    return this.transport.modes();
+    return this.wire.modes();
   }
 
   /**
@@ -287,7 +312,7 @@ class Channel {
   snapshot(): ChannelProbe {
     return {
       live: true,
-      peers: this.transport.modes(),
+      peers: this.wire.modes(),
       since: this.since,
       signalUrl: this.signalUrl,
       self: this.peerId,

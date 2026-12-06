@@ -199,6 +199,21 @@ export class ApiServer {
       return this.ok(ctx.res, { device: me, entitled: dir.isEntitled(me.accountId), limits: dir.limits(me.accountId) });
     }
 
+    /**
+     * Republish this device's own key package.
+     *
+     * Only ever for `me`: there is no device id in the path, so one account cannot rotate
+     * another's key and silently become the peer everybody adds.
+     */
+    if (method === "PUT" && path === "/v1/devices/me/key") {
+      const raw = ctx.body["keyPackage"];
+      if (typeof raw !== "string" || raw.length === 0) {
+        return this.fail(ctx.res, 400, "keyPackage is required");
+      }
+      const updated = dir.updateKeyPackage(me.id, b64.decode(raw));
+      return this.ok(ctx.res, { device: updated });
+    }
+
     // The key directory. Public keys are public by design — this IS the directory.
     const keyMatch = /^\/v1\/devices\/([^/]+)\/key$/.exec(path);
     if (method === "GET" && keyMatch !== null) {
