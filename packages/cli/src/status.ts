@@ -215,6 +215,15 @@ export function channelLines(args: {
         peers.map(([peer, mode]) => {
           const d = probe.detail?.[peer];
           return [
+            /**
+             * 🔴 The glyph carries the state, not the colour.
+             *
+             * Colour is off whenever stdout is not a terminal, which is every time an agent
+             * runs this and reads the answer back — the path riddler exists for. A filled
+             * circle against a half-filled one still says "direct" and "relayed" in plain
+             * text, so the one piece of information somebody scans for survives the trip.
+             */
+            mode === "direct" ? green("●") : yellow("◐"),
             bold(peer),
             // Your own name for them, in its own column so a long contact note cannot push
             // the connection mode off to the right. Empty for a peer nobody has named, and

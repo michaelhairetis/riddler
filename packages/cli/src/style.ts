@@ -63,6 +63,15 @@ export const red = paint("31");
 export const green = paint("32");
 export const yellow = paint("33");
 export const cyan = paint("36");
+/**
+ * Riddler's own accent, matching the mark on the website.
+ *
+ * 256-colour rather than the 8-colour `35`, because plain magenta reads as "error" on a
+ * lot of default palettes and this is brand, not alarm. Terminals without 256-colour
+ * degrade to their nearest magenta, which is still the right family.
+ */
+export const violet = paint("38;5;141");
+export const boldViolet = paint("1;38;5;141");
 export const boldGreen = paint("1;32");
 export const boldYellow = paint("1;33");
 export const boldRed = paint("1;31");

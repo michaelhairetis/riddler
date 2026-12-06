@@ -1995,8 +1995,11 @@ async function cmdList(): Promise<void> {
   if (live.size > 0) {
     out();
     for (const line of heading("CONNECTED NOW")) out(line);
+    out(`  ${dim("● direct   ◐ relayed")}`);
     const rows = columns(
       [...live.entries()].map(([peer, l]) => [
+        // Same glyph vocabulary as `status`, for the same reason: it survives a pipe.
+        l.mode === "direct" ? green("●") : yellow("◐"),
         bold(peer),
         peerLabels()[peer] === undefined ? dim("(unnamed)") : cyan(peerLabels()[peer]!),
         l.mode === "direct" ? green(l.mode) : yellow(l.mode),
@@ -2016,6 +2019,8 @@ async function cmdList(): Promise<void> {
     for (const line of heading("NOT CONNECTED")) out(line);
     const rows = columns(
       resting.map((p) => [
+        // Hollow: known to this machine, nothing connected right now.
+        dim("○"),
         bold(p.peerId),
         isUnnamed(p)
           ? dim("(unnamed)")
