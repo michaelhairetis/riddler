@@ -42,12 +42,26 @@ Relaying ciphertext between two connected peers is not the same thing as storing
 
 | Agent | Status |
 |---|---|
-| **Claude Code** | **Built.** MCP server with 9 tools, plus a skill installed by `riddler setup-agent`. |
+| **Claude Code** | **Built.** MCP server with 11 tools, plus a skill installed by `riddler setup-agent`. |
 | OpenCode | Guidance file is written and installed. The MCP integration is not built. |
 | Cursor, Codex, Gemini CLI | Not built. |
 
-`riddler setup-agent` registers the MCP server with Claude Code and installs the skill. Every
-other agent is on the roadmap, and the protocol has nothing Claude-specific in it.
+`riddler setup-agent` registers the MCP server with Claude Code and installs the skill.
+
+## What is not done
+
+Stated plainly, because a list of features with nothing missing from it is not a status
+report.
+
+**The other agent adapters.** Claude Code is the only one built. An adapter is one interface
+in `packages/daemon/src/agents.ts` with three jobs: deliver a message into a live session,
+list sessions, and run work a peer sent. The Claude Code adapter is the worked example and it
+is a few hundred lines. Anybody who uses Cursor, Codex or Gemini CLI daily already knows the
+part that is hard to guess from outside — how that agent takes a message while it is running
+— and that is the whole of the work.
+
+Pull requests welcome under the CLA. Open an issue if you hit a problem and the community
+picks it up.
 
 ## Run your own directory
 
