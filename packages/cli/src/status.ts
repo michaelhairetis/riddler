@@ -46,6 +46,8 @@ export type ChannelProbe =
       signalUrl?: string;
       self?: string;
       detail?: Record<string, PeerDetail>;
+      /** Messages held on this machine for a peer who is away, by peer name. */
+      queued?: Record<string, number>;
     }
   | { live: false; reason: string };
 
@@ -81,6 +83,7 @@ export async function probeChannel(roomId: string): Promise<ChannelProbe> {
       ...(response.signalUrl === undefined ? {} : { signalUrl: response.signalUrl }),
       ...(response.self === undefined ? {} : { self: response.self }),
       ...(response.detail === undefined ? {} : { detail: response.detail }),
+      ...(response.queued === undefined ? {} : { queued: response.queued }),
     };
   } catch (error) {
     // Nothing listening is the ordinary case, not an error worth a stack trace in front of
@@ -206,8 +209,22 @@ export function channelLines(args: {
 
   if (probe.live) {
     const peers = Object.entries(probe.peers);
-    if (peers.length === 0) {
+    /**
+     * 🔴 A peer with mail waiting gets a row even though they are NOT connected.
+     *
+     * Status used to list connected peers only, so somebody who had sent three messages to
+     * a closed laptop saw nothing about them anywhere — and "not connected" on its own
+     * reads as a dead end rather than as "it is held and it will arrive". The outbox has
+     * had a `count()` carrying the comment "for riddler status" since it was written, and
+     * nothing ever called it.
+     */
+    const waiting = probe.queued ?? {};
+    const offlineWithMail = Object.keys(waiting).filter((p) => waiting[p]! > 0 && !(p in probe.peers));
+
+    if (peers.length === 0 && offlineWithMail.length === 0) {
       lines.push(subRow("peers", dim("(nobody else connected yet)")));
+    } else if (peers.length === 0) {
+      lines.push(subRow("peers", dim("(nobody connected)")));
     } else {
       // `relayed` is not a failure — it is what a refusing network gets, and it works. It is
       // still worth distinguishing, because only `direct` has a peer address to report.
@@ -233,11 +250,36 @@ export function channelLines(args: {
             d?.address ?? "",
             d?.since === null || d?.since === undefined ? "" : dim(`up ${duration(d.since)}`),
             d?.rtt === null || d?.rtt === undefined ? "" : dim(`${d.rtt}ms rtt`),
+            waiting[peer] === undefined || waiting[peer] === 0 ? "" : yellow(`${waiting[peer]} waiting`),
           ];
         }),
       );
       // The label belongs to the group, not to every row in it.
       rows.forEach((line, i) => lines.push(subRow(i === 0 ? "peers" : "", line)));
+    }
+
+    /**
+     * Peers who are NOT connected but have something held for them.
+     *
+     * Rendered with the same hollow circle `riddler list` uses for a peer that is known but
+     * away, so the two commands teach one vocabulary. The count is the point: it turns a
+     * dead end into a promise the transport actually keeps, because the outbox flushes the
+     * moment that peer reappears.
+     */
+    for (const [i, peer] of offlineWithMail.entries()) {
+      const n = waiting[peer]!;
+      lines.push(
+        subRow(
+          peers.length === 0 && i === 0 ? "peers" : "",
+          columns([[
+            dim("○"),
+            bold(peer),
+            labels?.[peer] === undefined ? "" : cyan(labels[peer]),
+            dim("not connected"),
+            yellow(`${n} ${n === 1 ? "message" : "messages"} waiting, held here`),
+          ]])[0]!,
+        ),
+      );
     }
   } else {
     lines.push(subRow("peers", dim("unknown — nothing on this machine is holding the channel")));

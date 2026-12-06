@@ -132,6 +132,20 @@ export class Outbox {
     return this.pending().length;
   }
 
+  /**
+   * How many are waiting for each peer.
+   *
+   * 🔴 `count()` has carried the comment "for riddler status" since it was written and
+   * nothing ever called it, so status could say a peer was offline but not that anything
+   * was held for them. That is the half that matters: "not connected" reads as a dead end,
+   * "not connected, 3 waiting" says the thing you sent is going to arrive.
+   */
+  waiting(): Record<PeerId, number> {
+    const out: Record<PeerId, number> = {};
+    for (const item of this.pending()) out[item.to] = (out[item.to] ?? 0) + 1;
+    return out;
+  }
+
   done(file: string): void {
     rmSync(join(this.dir, file), { force: true });
   }

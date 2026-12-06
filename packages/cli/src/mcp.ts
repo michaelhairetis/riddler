@@ -368,6 +368,7 @@ class Channel {
             ok: true,
             kind: "status",
             peers: wire.modes(),
+            queued: transport.outbox.waiting(),
             room: room.roomId,
             canvas: view?.canvas ?? room.roomId,
             since,

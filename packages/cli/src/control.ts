@@ -85,6 +85,14 @@ export type ControlResponse =
         string,
         { mode: string; since: number | null; address: string | null; rtt: number | null }
       >;
+      /**
+       * Messages held on THIS machine for a peer who is not connected, by peer name.
+       *
+       * Optional like everything else after `canvas`, so an older session answering a newer
+       * `status` is still parsed. Absent means "this build does not report it", which is a
+       * different thing from "nothing is waiting" and is rendered as neither.
+       */
+      queued?: Record<string, number>;
     }
   | { ok: true; kind: "announce"; reached: number }
   /** `head` is null when there was nothing to send. */

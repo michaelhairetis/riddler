@@ -1464,6 +1464,7 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
           // `wire`, not `transport`: the connection mode is a property of the socket,
           // and MLS sits above it. The outbox and crypto wrappers forward only Transport.
           peers: wire.modes(),
+          queued: transport.outbox.waiting(),
           room: roomId,
           canvas: view.canvas,
           since: channelSince,

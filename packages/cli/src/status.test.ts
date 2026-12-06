@@ -103,3 +103,72 @@ describe("a channel block, as both entry points render it", () => {
     expect(rows[0]!.indexOf("direct")).toBe(rows[1]!.indexOf("relayed"));
   });
 });
+
+/**
+ * 🔴 A peer who is away, with mail held for them.
+ *
+ * The website says a message to a closed laptop "waits here until it is open again", and
+ * until 2026-12-06 `riddler status` could not show that: it listed connected peers only, so
+ * three messages queued for somebody offline appeared nowhere at all. The outbox had carried
+ * a `count()` commented "for riddler status" since it was written, and nothing called it.
+ *
+ * "not connected" on its own reads as a dead end. "not connected, 3 messages waiting" says
+ * the thing you sent is going to arrive.
+ */
+describe("messages held for a peer who is away", () => {
+  it("🔴 gives an offline peer a row, with the count", () => {
+    const lines = channelLines({
+      roomId: "r1",
+      name: "work",
+      root: "/w",
+      probe: { live: true, peers: {}, queued: { "vivian-thinkpad": 3 } },
+      invites: null,
+      labels: {},
+    }).join("\n");
+
+    expect(lines).toContain("vivian-thinkpad");
+    expect(lines).toContain("not connected");
+    expect(lines).toMatch(/3 messages waiting/);
+  });
+
+  it("says message, not messages, when there is one", () => {
+    const lines = channelLines({
+      roomId: "r1",
+      name: "work",
+      root: "/w",
+      probe: { live: true, peers: {}, queued: { "vivian-thinkpad": 1 } },
+      invites: null,
+      labels: {},
+    }).join("\n");
+    expect(lines).toMatch(/1 message waiting/);
+    expect(lines).not.toMatch(/1 messages/);
+  });
+
+  it("shows a count beside a CONNECTED peer too, while it is still draining", () => {
+    const lines = channelLines({
+      roomId: "r1",
+      name: "work",
+      root: "/w",
+      probe: { live: true, peers: { "chris-mbp": "direct" }, queued: { "chris-mbp": 2 } },
+      invites: null,
+      labels: {},
+    }).join("\n");
+    expect(lines).toContain("chris-mbp");
+    expect(lines).toMatch(/2 waiting/);
+  });
+
+  it("does not invent a row when a build reports no queue at all", () => {
+    // `queued` absent means "this session is an older build", which is different from
+    // "nothing is waiting" and must not be rendered as either.
+    const lines = channelLines({
+      roomId: "r1",
+      name: "work",
+      root: "/w",
+      probe: { live: true, peers: {} },
+      invites: null,
+      labels: {},
+    }).join("\n");
+    expect(lines).toContain("nobody else connected yet");
+    expect(lines).not.toMatch(/waiting/);
+  });
+});
