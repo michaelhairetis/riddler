@@ -23,9 +23,12 @@ import {
   createGroup,
   decodeMlsMessage,
   type MLSMessage,
+  type ClientConfig,
+  decodeGroupState,
   defaultCapabilities,
   defaultLifetime,
   emptyPskIndex,
+  encodeGroupState,
   encodeMlsMessage,
   generateKeyPackage,
   getCiphersuiteFromName,
@@ -108,12 +111,60 @@ export function readKeyPackage(bytes: Uint8Array): KeyPackage {
   return (message as { keyPackage: KeyPackage }).keyPackage;
 }
 
+/**
+ * A `ClientConfig`, borrowed from a throwaway group.
+ *
+ * 🔴 `decodeGroupState` round-trips everything in `GroupState` and `ClientState` is
+ * `GroupState & { clientConfig }`, so restoring from disk leaves exactly one field to supply.
+ * ts-mls does not export `defaultClientConfig` (it is in the .d.ts for the *type* only, and
+ * is `undefined` on the runtime namespace), and reaching into `ts-mls/dist/src/...` would
+ * bind us to its internal layout. Creating one scratch group and keeping its config is the
+ * supported way to get the same object the library would have used.
+ *
+ * Costs one key generation, once per process, and only when a group is restored.
+ */
+let borrowedConfig: Promise<ClientConfig> | null = null;
+function clientConfig(): Promise<ClientConfig> {
+  borrowedConfig ??= (async () => {
+    const cs = await suite();
+    const identity = await createIdentity("riddler-config-probe");
+    const scratch = await createGroup(
+      utf8.encode("config-probe"),
+      identity.publicPackage,
+      identity.privatePackage,
+      [],
+      cs,
+    );
+    return scratch.clientConfig;
+  })();
+  return borrowedConfig;
+}
+
 export class GroupCrypto {
   private constructor(
     private state: ClientState,
     private readonly cs: CiphersuiteImpl,
     readonly selfId: string,
   ) {}
+
+  /**
+   * The group, as bytes, so it survives a restart.
+   *
+   * 🔴 This is secret key material — the ratchet tree, the key schedule and this device's
+   * signature private key. Whatever writes it must create the file 0600. Losing it is
+   * recoverable (the canvas can re-add this device, which rekeys); leaking it is not.
+   */
+  export(): Uint8Array {
+    return encodeGroupState(this.state);
+  }
+
+  /** Rebuilds a group saved by {@link export}. */
+  static async restore(bytes: Uint8Array, selfId: string): Promise<GroupCrypto> {
+    const cs = await suite();
+    const decoded = decodeGroupState(bytes, 0);
+    if (decoded === undefined) throw new CryptoError("saved group state is corrupt");
+    return new GroupCrypto({ ...decoded[0], clientConfig: await clientConfig() }, cs, selfId);
+  }
 
   /** Starts a new group. The creator is the canvas (ARCHITECTURE-DIAGRAMS.md §2.1). */
   static async createGroup(roomId: string, identity: Identity): Promise<GroupCrypto> {

@@ -106,6 +106,53 @@ describe("groups larger than two", () => {
     expect(text(await c.open(sealed))).toBe("everyone should see this");
   }, 45_000);
 
+  /**
+   * 🔴 Without this a channel lasts exactly as long as the process. Every restart would lose
+   * the group, and re-joining needs a welcome from the canvas — so a laptop lid closing would
+   * take a working channel with it and need a human to repair it.
+   *
+   * `decodeGroupState` carries everything but `clientConfig`, which is the one field
+   * `restore` has to put back; these tests fail loudly if that stops being true.
+   */
+  it("🔴 survives a restart: state saved to bytes decrypts messages sealed afterwards", async () => {
+    const { a, b } = await pair();
+
+    const saved = b.export();
+    expect(saved.byteLength).toBeGreaterThan(0);
+
+    // Everything b held is gone; only the bytes remain.
+    const restored = await GroupCrypto.restore(saved, "mike-2");
+
+    const sealed = await a.seal(utf8.encode("sent while the laptop was closed"));
+    expect(text(await restored.open(sealed))).toBe("sent while the laptop was closed");
+  }, 30_000);
+
+  it("🔴 a restored member can still SEND, not only receive", async () => {
+    // Sealing advances the ratchet, so a state restored without its signature key or secret
+    // tree would read fine and then fail on the first outbound message.
+    const { a, b } = await pair();
+    const restored = await GroupCrypto.restore(b.export(), "mike-2");
+
+    const sealed = await restored.seal(utf8.encode("back after a reboot"));
+    expect(text(await a.open(sealed))).toBe("back after a reboot");
+  }, 30_000);
+
+  it("keeps the epoch across a restart", async () => {
+    const { a, b, idA } = await pair();
+    const third = await createIdentity("mike-3");
+    const { commit } = await a.addMember(third.publicPackage);
+    await b.applyCommit(commit);
+    expect(idA.peerId).toBe("mike-1");
+
+    const restored = await GroupCrypto.restore(b.export(), "mike-2");
+    expect(restored.epoch).toBe(b.epoch);
+    expect(restored.memberCount).toBe(3);
+  }, 30_000);
+
+  it("refuses corrupt saved state rather than starting a broken group", async () => {
+    await expect(GroupCrypto.restore(new Uint8Array([1, 2, 3, 4]), "mike-2")).rejects.toThrow(CryptoError);
+  }, 30_000);
+
   it("🔴 rekeys on removal so the departed member cannot read what follows", async () => {
     const { a, b } = await pair();
     const idC = await createIdentity("andrew");

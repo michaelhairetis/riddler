@@ -17,7 +17,16 @@ import { fileURLToPath } from "node:url";
 
 import { GroupCrypto, createIdentity, publishKeyPackage } from "@riddler/crypto";
 import { AuditLog, BudgetLedger, TrustStore, type TrustLevel } from "@riddler/policy";
-import { RiddlerNode, Watcher, createAdapter, detectAgent, withOutbox, wrapForPeer, type AgentName } from "@riddler/daemon";
+import {
+  RiddlerNode,
+  Watcher,
+  createAdapter,
+  detectAgent,
+  withOutbox,
+  wrapForPeer,
+  type AgentName,
+  type DeliveryOutcome,
+} from "@riddler/daemon";
 import { Shadow, formatPreflight, roomPaths, stateRoot } from "@riddler/sync";
 import { LoopbackHub } from "@riddler/transport";
 
@@ -1197,10 +1206,27 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
    * from= as identity, so flattening every peer to "riddler" would make per-sender policy
    * unreadable on the far side. Returns what truly happened, which becomes the receipt.
    */
-  const report = (line: string, from = "riddler", kind = "update"): "delivered" | "shown-locally" => {
+  const report = (line: string, from = "riddler", kind = "update"): "delivered" | DeliveryOutcome => {
     out(line);
 
-    if (target === undefined) return "shown-locally";
+    /**
+     * 🔴 Name the reason. The sender sees only the status, and "shown-locally" with nothing
+     * after it reads as a malfunction — so they go hunting for a fault that is not there.
+     * Two different things land here and the sender cannot tell them apart:
+     *   - this machine runs an agent riddler has an adapter for, but nothing is attached
+     *   - this machine runs an agent riddler has no adapter for at all
+     * The second is the one that looks broken and is not, so it says so in those words.
+     */
+    if (target === undefined) {
+      const running = detectAgent();
+      return {
+        status: "shown-locally",
+        detail:
+          running === null
+            ? "their riddler is not attached to a coding agent, so it printed the message in their terminal instead"
+            : `their riddler is running outside a live ${running} session, so it printed the message in their terminal instead`,
+      };
+    }
 
     // 🔴 Deliberately NOT awaited. Delivering into a live session can take seconds to tens
     // of seconds; a receipt blocked behind it times out on the sender, who then reports
@@ -1667,10 +1693,19 @@ async function cmdSend(argv: string[]): Promise<void> {
     case "refused":
       fail(`${to} refused it`, response.detail);
       break;
+    /**
+     * 🔴 Say what happened, not what failed. Nothing here is broken: the message crossed the
+     * network, was decrypted and is on their machine. It did not get pushed INTO their
+     * running agent, because riddler only knows how to interrupt an agent it has an adapter
+     * for (Claude Code and OpenCode today). A sender told only "shown-locally" reasonably
+     * concludes riddler is faulty and goes looking for a fault that does not exist.
+     */
     case "shown-locally":
-      out(`${to} received it, but it only reached their terminal.`);
-      out(`They are running riddler without --relay-target, so it is NOT in their`);
-      out(`agent's context. ${response.detail}`.trimEnd());
+      out(`${to} has it. It did not go into their agent.`);
+      out(`The message reached their machine and is in their riddler terminal, so they will`);
+      out(`see it. It is not in their agent's context, which happens when their riddler is`);
+      out(`not attached to a coding agent it can deliver into. Nothing was lost.`);
+      if (response.detail !== "") out(`  ${response.detail}`);
       break;
     default:
       out(`Sent to ${to} (${response.status}).`);

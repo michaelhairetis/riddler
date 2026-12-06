@@ -203,7 +203,10 @@ class Channel {
           push(e.from, "message", e.note);
           // Truthful receipt. It reached this machine and is available to the agent, but it
           // was NOT pushed into a live context — `delivered` would overstate it.
-          return "shown-locally";
+          return {
+            status: "shown-locally" as const,
+            detail: "it is waiting in their riddler inbox and their agent will read it on its next check",
+          };
         },
         onError: (e) => log(`error: ${e.message}`),
       },

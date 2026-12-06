@@ -59,6 +59,12 @@ export interface ContextEvent {
  */
 export type DeliveryStatus = "delivered" | "shown-locally" | "refused";
 
+/** A status plus the sentence the sender should be shown instead of guessing. */
+export interface DeliveryOutcome {
+  status: DeliveryStatus;
+  detail: string;
+}
+
 export interface NodeHandlers {
   /** A peer's work landed cleanly. This is what reaches the operator. */
   onApplied?(event: AppliedEvent): void | Promise<void>;
@@ -68,8 +74,16 @@ export interface NodeHandlers {
    * Returning a status produces a receipt the sender can act on. Returning nothing is
    * treated as `shown-locally`, which is the truthful default for a handler that merely
    * printed it.
+   *
+   * 🔴 Return `{ status, detail }` to say WHY. `shown-locally` with no detail reads to the
+   * sender as a malfunction — the message crossed the network and arrived, and the only
+   * thing that did not happen is the push into a running agent, which needs an adapter for
+   * that particular agent. The sender cannot know which of those two it is, and guesses
+   * wrong, so the receiving side names the reason.
    */
-  onContext?(event: ContextEvent): void | DeliveryStatus | Promise<void | DeliveryStatus>;
+  onContext?(
+    event: ContextEvent,
+  ): void | DeliveryStatus | DeliveryOutcome | Promise<void | DeliveryStatus | DeliveryOutcome>;
   /** A peer asked this machine to do work, or that work finished. */
   onJob?(event: JobEvent): void | Promise<void>;
   /** Background failures that have nowhere else to go. */
@@ -371,9 +385,14 @@ export class RiddlerNode {
             sourceSession: envelope.sourceSession,
             replyTo: envelope.replyTo,
           });
-          const status: DeliveryStatus = outcome === undefined ? "shown-locally" : outcome;
+          const resolved: DeliveryOutcome =
+            outcome === undefined
+              ? { status: "shown-locally", detail: "" }
+              : typeof outcome === "string"
+                ? { status: outcome, detail: "" }
+                : outcome;
           await this.options.transport
-            .send(from, this.factory.receipt(envelope.id, status))
+            .send(from, this.factory.receipt(envelope.id, resolved.status, resolved.detail))
             .catch(() => undefined);
           break;
         }

@@ -3,6 +3,8 @@ export type {
   AppliedEvent,
   ConflictEvent,
   ContextEvent,
+  DeliveryOutcome,
+  DeliveryStatus,
   NodeHandlers,
   NodeOptions,
   JobEvent,

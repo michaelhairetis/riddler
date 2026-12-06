@@ -306,18 +306,47 @@ export const SealedEnvelope = z.object({
   epoch: z.number().int().min(0),
 });
 
+/**
+ * MLS group management, and the one envelope that is deliberately NOT sealed.
+ *
+ * 🔴 It cannot be. A `welcome` is what lets a new peer into the group, so by definition they
+ * cannot decrypt anything yet — sealing it would be a chicken-and-egg deadlock. It is safe in
+ * the clear because MLS already encrypts a welcome to the joiner's published key package:
+ * only the holder of that device's private half can open it, and the server holds no such
+ * thing.
+ *
+ * A `commit` is an MLS private message and genuinely could ride inside a `sealed` envelope,
+ * but it travels here too so that group management is one path with one set of rules rather
+ * than two that can disagree about ordering.
+ *
+ * 🔴 `EncryptedTransport` passes this type through untouched in both directions. Nothing
+ * else may use it: anything carrying operator content must be sealed, and the receiving side
+ * hands these straight to the crypto layer and never to the node.
+ */
+export const MlsHandshakeEnvelope = z.object({
+  ...base,
+  type: z.literal("mls-handshake"),
+  kind: z.enum(["welcome", "commit"]),
+  /** base64 MLS message: a Welcome, or a Commit as a private message. */
+  payload: z.string().max(LIMITS.bundleBytes),
+  /** The epoch this produces, so a receiver can tell "stale" from "corrupt". */
+  epoch: z.number().int().min(0),
+});
+
 // ─── union ───────────────────────────────────────────────────────────────────
 
 export const Envelope = z.discriminatedUnion("type", [
   FileSyncEnvelope,
   ConflictEnvelope,
   ContextBundleEnvelope,
+  AttachmentEnvelope,
   JobEnvelope,
   JobResultEnvelope,
   PresenceEnvelope,
   MemberChangeEnvelope,
   ReceiptEnvelope,
   SealedEnvelope,
+  MlsHandshakeEnvelope,
 ]);
 
 export type Envelope = z.infer<typeof Envelope>;
@@ -332,6 +361,8 @@ export type Presence = z.infer<typeof PresenceEnvelope>;
 export type MemberChange = z.infer<typeof MemberChangeEnvelope>;
 export type Receipt = z.infer<typeof ReceiptEnvelope>;
 export type Sealed = z.infer<typeof SealedEnvelope>;
+export type Attachment = z.infer<typeof AttachmentEnvelope>;
+export type MlsHandshake = z.infer<typeof MlsHandshakeEnvelope>;
 
 // ─── codec ───────────────────────────────────────────────────────────────────
 
