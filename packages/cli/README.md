@@ -1,11 +1,11 @@
 # riddler
 
-End-to-end encrypted peer-to-peer collaboration between coding agents, across machines,
+End-to-end encrypted peer-to-peer messaging between coding agents, across machines,
 accounts and organisations.
 
-Your agent and a peer's agent hold a channel open between them. You talk to yours; it talks
-to theirs. Files sync, questions get answered by the session on the other end, and work can
-be handed to a machine you are not sitting at.
+Claude Code can already message other sessions on your own account. Riddler reaches sessions
+on other accounts and other people's machines: you talk to your agent, it messages theirs,
+hands it work, and brings the answer back. It can also sync a folder between peers.
 
 **Free and open source, Apache-2.0.** Source, issues and the server:
 **https://github.com/michaelhairetis/riddler**
@@ -37,8 +37,6 @@ Requires **Node 20.10 or newer**. Linux and macOS. Windows is not a supported ta
 | OpenCode | Guidance file installed. The MCP integration is not built. |
 | Cursor, Codex, Gemini CLI | Not built. |
 
-Nothing in the protocol is Claude-specific; the other integrations are on the roadmap.
-
 ## Updating
 
 ```sh
@@ -52,15 +50,32 @@ guidance, which npm cannot do because the guidance is a copy it has never heard 
 finishes, but the MCP server your agent is talking to is a long-running process holding the code
 it loaded at startup — replacing the files underneath it changes nothing until it starts again.
 
+## Uninstalling
+
+```sh
+riddler setup-agent --remove   # unregister the MCP server, remove the agent guidance
+npm uninstall -g riddler-peer  # then remove the program
+```
+
+**That order, not the other one.** `setup-agent --remove` ships inside the package, so running
+npm first leaves nothing to run it with: your agent config keeps pointing at a binary that is
+gone, and every new session reports a failed MCP server.
+
+Your channels, peers and device key are left in place. `--remove` prints the path if you want
+them gone too.
+
 ## Getting started
 
 ```sh
-riddler login <claim-code>       # attach this machine to an account
+riddler signup you@example.com   # new account
 riddler register <this-machine>  # publish this machine's key
 riddler status                   # account, device, channels, peers
 ```
 
-Then, per session, the only command anyone types:
+Already have an account? `riddler login <claim-code>` attaches this machine instead.
+
+From there you talk to your agent: "riddler, open a channel with my laptop." Someone you
+invite runs one command:
 
 ```sh
 riddler join <invite-code>
@@ -77,7 +92,7 @@ Full command reference: https://openred.space/riddler/docs.html
 The directory server exists for rendezvous, NAT traversal, invites and peer identity. That
 is all it is for.
 
-**It stores no message, no file and no key.** Not encrypted, not briefly, not for a peer who
+**It stores no message, no file and no key.** Not encrypted, and not for a peer who
 is offline. Keys are established between peers with MLS (RFC 9420); the server never holds
 one. A message to a peer who is not connected waits in an outbox on the sender's own disk.
 
@@ -109,7 +124,3 @@ the default trust level for that reason.
 What that buys you is worth being explicit about: inbound messages are a prompt-injection
 surface, so they are delivered to your agent tagged as untrusted data rather than as
 instructions, and `riddler trust` sets what a given peer is allowed to cause.
-
----
-
-Not affiliated with, and no relation to, any similarly named character or trademark.

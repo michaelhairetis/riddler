@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { setupAgents, type Runner } from "./setup-agent.js";
+import { removeAgents, setupAgents, type Runner } from "./setup-agent.js";
 
 describe("setup-agent", () => {
   let home: string;
@@ -294,5 +294,129 @@ describe("setup-agent", () => {
       "/real.md",
       join(xdg, "opencode", "RIDDLER.md"),
     ]);
+  });
+
+  /**
+   * 🔴 `--remove` has to undo BOTH halves, for the same reason the install writes both.
+   *
+   * The failure it exists to prevent: an agent asked to "uninstall riddler" runs
+   * `npm uninstall -g riddler-peer`, which takes the program and leaves the MCP entry pointing
+   * at a binary that is gone and the skill still instructing every session to call tools that
+   * no longer exist. That is the 0.1.11 defect with the halves swapped.
+   */
+  describe("--remove, the exact mirror of the install", () => {
+    it("takes out both halves that setup-agent put in", () => {
+      setupAgents({ home, hasOpenCode: true, hasClaudeCli: true, run: spy });
+      // `claude mcp add` is a spy, so make the file say what a real add would have made it say.
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { riddler: {} } }), "utf8");
+      calls = [];
+
+      const result = removeAgents({ home, hasOpenCode: true, hasClaudeCli: true, run: spy });
+
+      expect(existsSync(join(home, ".claude", "skills", "riddler", "SKILL.md"))).toBe(false);
+      expect(calls).toEqual([{ command: "claude", args: ["mcp", "remove", "riddler"] }]);
+      expect(existsSync(join(xdg, "opencode", "RIDDLER.md"))).toBe(false);
+      expect(ocConfig()["instructions"]).toEqual([]);
+      expect(result.installed).toHaveLength(4);
+    });
+
+    it("🔴 passes no --scope, so it finds an entry added without one", () => {
+      // `claude mcp remove` takes it from whichever scope holds it. A machine where riddler was
+      // once registered by hand has it in a per-directory `projects` block, and naming a scope
+      // would walk straight past it.
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { riddler: {} } }), "utf8");
+
+      removeAgents({ home, hasOpenCode: false, hasClaudeCli: true, run: spy });
+
+      expect(calls[0]!.args).not.toContain("--scope");
+    });
+
+    it("is idempotent — removing twice is quiet, not an error", () => {
+      setupAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+      removeAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+      calls = [];
+
+      const result = removeAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+
+      expect(result.installed).toHaveLength(0);
+      expect(result.skipped.some((l) => l.includes("no skill installed"))).toBe(true);
+      expect(calls).toHaveLength(0);
+    });
+
+    it("never calls `claude mcp remove` for an entry that is not there", () => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { gmail: {} } }), "utf8");
+
+      const result = removeAgents({ home, hasOpenCode: false, hasClaudeCli: true, run: spy });
+
+      expect(calls).toHaveLength(0);
+      expect(result.skipped.some((l) => l.includes("was not registered"))).toBe(true);
+    });
+
+    it("never rewrites ~/.claude.json itself", () => {
+      const path = join(home, ".claude.json");
+      const original = JSON.stringify({ mcpServers: { riddler: {}, gmail: {} }, history: [1, 2, 3] });
+      writeFileSync(path, original, "utf8");
+
+      removeAgents({ home, hasOpenCode: false, hasClaudeCli: true, run: spy });
+
+      expect(readFileSync(path, "utf8")).toBe(original);
+    });
+
+    it("prints the command to run by hand when `claude` is not on PATH", () => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { riddler: {} } }), "utf8");
+
+      const result = removeAgents({ home, hasOpenCode: false, hasClaudeCli: false, run: spy });
+
+      expect(result.skipped.some((l) => l.includes("claude mcp remove riddler"))).toBe(true);
+    });
+
+    it("reports a failed removal instead of claiming success", () => {
+      writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { riddler: {} } }), "utf8");
+      answer = { ok: false, output: "Error: no such server\nnoise" };
+
+      const result = removeAgents({ home, hasOpenCode: false, hasClaudeCli: true, run: spy });
+
+      expect(result.installed.some((l) => l.includes("unregistered"))).toBe(false);
+      expect(result.skipped.find((l) => l.startsWith("Claude Code MCP"))).toContain("Error: no such server");
+    });
+
+    it("🔴 leaves the rest of the operator's OpenCode config exactly as it was", () => {
+      mkdirSync(join(xdg, "opencode"), { recursive: true });
+      writeFileSync(
+        join(xdg, "opencode", "opencode.json"),
+        JSON.stringify({ model: "ollama/qwen3-coder", instructions: ["/home/you/notes.md"] }),
+        "utf8",
+      );
+      setupAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+
+      removeAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+
+      const cfg = ocConfig();
+      expect(cfg["model"]).toBe("ollama/qwen3-coder");
+      expect(cfg["instructions"]).toEqual(["/home/you/notes.md"]);
+    });
+
+    it("refuses to clobber an unparseable OpenCode config", () => {
+      mkdirSync(join(xdg, "opencode"), { recursive: true });
+      const path = join(xdg, "opencode", "opencode.json");
+      writeFileSync(path, "{ this is not json", "utf8");
+
+      const result = removeAgents({ home, hasOpenCode: true, hasClaudeCli: false, run: spy });
+
+      expect(readFileSync(path, "utf8")).toBe("{ this is not json");
+      expect(result.skipped.some((l) => l.includes("not valid JSON"))).toBe(true);
+    });
+
+    it("🔴 leaves anything else in the skills directory alone", () => {
+      // Only ever the one file riddler wrote. A recursive delete would take a sibling with it.
+      setupAgents({ home, hasOpenCode: false, hasClaudeCli: false, run: spy });
+      const theirs = join(home, ".claude", "skills", "riddler", "NOTES.md");
+      writeFileSync(theirs, "mine", "utf8");
+
+      removeAgents({ home, hasOpenCode: false, hasClaudeCli: false, run: spy });
+
+      expect(existsSync(join(home, ".claude", "skills", "riddler", "SKILL.md"))).toBe(false);
+      expect(readFileSync(theirs, "utf8")).toBe("mine");
+    });
   });
 });

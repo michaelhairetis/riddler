@@ -1,16 +1,23 @@
 {
   "name": "riddler-peer",
-  "version": "0.1.16",
-  "description": "End-to-end encrypted peer-to-peer collaboration between coding agents, across machines, accounts and organisations",
+  "version": "0.1.17",
+  "description": "End-to-end encrypted peer-to-peer messaging between coding agents, across machines, accounts and organisations",
   "keywords": [
     "agent",
+    "agentic",
+    "agent-to-agent",
+    "a2a",
+    "agent-messaging",
+    "multi-agent",
+    "ai-agents",
+    "coding-agent",
     "claude-code",
     "mcp",
+    "messaging",
     "peer-to-peer",
     "webrtc",
     "mls",
-    "end-to-end-encryption",
-    "collaboration"
+    "end-to-end-encryption"
   ],
   "homepage": "https://github.com/michaelhairetis/riddler",
   "bugs": "https://github.com/michaelhairetis/riddler/issues",

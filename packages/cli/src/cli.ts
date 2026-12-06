@@ -41,7 +41,7 @@ import {
 } from "./peers.js";
 import { auditPath, loadTrust, saveTrust, trustPath } from "./state.js";
 import { parseMentions, recipients, roomFor } from "./mentions.js";
-import { setupAgents } from "./setup-agent.js";
+import { removeAgents, setupAgents } from "./setup-agent.js";
 import {
   PACKAGE,
   channelLines,
@@ -60,6 +60,7 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
 
   Setup (once per machine)
     riddler setup-agent                 Teach this machine's coding agent to drive riddler
+    riddler setup-agent --remove        Undo that. Run it BEFORE npm uninstall -g riddler-peer
     riddler login <claim-code>          Attach this machine to an existing account
     riddler signup <email>              Create a new account (self-serve)
     riddler register <peer-name>        Register this machine and publish its key
@@ -948,7 +949,9 @@ async function cmdUpdate(argv: string[]): Promise<void> {
   out("  starts again. The `riddler` command itself is already updated.");
 }
 
-function cmdSetupAgent(): void {
+function cmdSetupAgent(argv: readonly string[]): void {
+  if (argv.includes("--remove") || argv.includes("--uninstall")) return cmdRemoveAgent();
+
   const result = setupAgents();
   for (const line of result.installed) out(`  ${line}`);
   for (const line of result.skipped) out(`  — ${line}`);
@@ -958,6 +961,39 @@ function cmdSetupAgent(): void {
   }
   out("");
   out("Start a new agent session and it will know how to drive riddler.");
+}
+
+/**
+ * The other half of uninstalling, and the half npm cannot do.
+ *
+ * 🔴 Three things end on three different schedules, exactly as they do for `update`, and this
+ * command must never imply it finished the job:
+ *
+ *   - the guidance file   gone now
+ *   - the MCP entry       gone now, but the TOOLS stay in every session already open
+ *   - the program itself  only `npm uninstall -g riddler-peer` removes it, and it has to run
+ *                         AFTER this, because this command ships inside the package
+ *
+ * The state directory is left alone on purpose and its path is printed. Somebody clearing out
+ * a stale MCP registration to reinstall has not asked to lose the device key that every peer
+ * knows them by.
+ */
+function cmdRemoveAgent(): void {
+  const result = removeAgents();
+  for (const line of result.installed) out(`  ${line}`);
+  for (const line of result.skipped) out(`  — ${line}`);
+
+  out("");
+  if (result.installed.length === 0) {
+    out("Nothing of riddler's was registered with a coding agent on this machine.");
+  }
+  out("Two things are left, and neither can be done from in here:");
+  out("");
+  out("  npm uninstall -g riddler-peer     removes the program. Run it AFTER this command");
+  out("  restart your agent session        the riddler_* tools stay until you do");
+  out("");
+  out(`Your channels, peers and device key are untouched, in ${stateRoot()}`);
+  out("Delete that directory too if you want no trace left; you cannot get the key back.");
 }
 
 /**
@@ -988,7 +1024,7 @@ async function main(): Promise<void> {
     case "--version":
       out(`riddler ${version()}`);
       return;
-    case "setup-agent": return cmdSetupAgent();
+    case "setup-agent": return cmdSetupAgent(rest);
     case "update": return cmdUpdate(rest);
     case "login": return cmdLogin(rest);
     case "signup": return cmdSignup(rest);

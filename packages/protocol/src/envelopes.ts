@@ -47,6 +47,15 @@ export const LIMITS = {
   promptChars: 100_000,
   /** Paths listed in a single FileSync summary. */
   filesPerSync: 5_000,
+  /**
+   * One attachment, decoded.
+   *
+   * Sized against what people actually attach to an email rather than against what the
+   * channel could carry. Both ends hold the whole thing in memory as a base64 string and
+   * again as a buffer, and a peer should not be able to make the other machine do that with
+   * a gigabyte. Something larger belongs in the folder, which syncs as a packfile.
+   */
+  attachmentBytes: 32 * 1024 * 1024,
 } as const;
 
 // ─── primitives ──────────────────────────────────────────────────────────────
@@ -170,6 +179,43 @@ export const ContextBundleEnvelope = z.object({
    * Turns one-way notes into a conversation: a peer can reply to a specific message rather
    * than shouting into the room, and both operators can follow which exchange is which.
    */
+  replyTo: Uuid.nullable().default(null),
+});
+
+/**
+ * A file sent the way you attach one to an email.
+ *
+ * 🔴 This is NOT file-sync, and conflating the two is the mistake to avoid. A sync moves the
+ * channel's folder as a git packfile and both sides end up holding the same tree. An
+ * attachment is a one-way copy of one file that the sender happened to have: it does not
+ * join the folder, it does not version, and it cannot conflict.
+ *
+ * 🔴 `filename` is a BARE name and the receiver must still not trust it. It is peer-supplied
+ * text that becomes a path on somebody else's disk, which is the oldest file-transfer bug
+ * there is. The schema refuses separators, traversal, control characters and leading dots;
+ * the receiver then takes its own basename anyway. Two layers, because one of them is a
+ * regex.
+ */
+export const AttachmentEnvelope = z.object({
+  ...base,
+  type: z.literal("attachment"),
+  filename: z
+    .string()
+    .min(1)
+    .max(255)
+    .refine((n) => !/[/\\]/.test(n), "a filename may not contain a path separator")
+    .refine((n) => !/[\u0000-\u001f\u007f]/.test(n), "a filename may not contain control characters")
+    .refine((n) => n !== "." && n !== ".." && !n.startsWith("."), "a filename may not start with a dot"),
+  /** Advisory. The receiver stores the bytes either way and never executes them. */
+  mediaType: z.string().max(255).default("application/octet-stream"),
+  /** Decoded length, so the receiver can refuse before allocating. */
+  bytes: z.number().int().min(0).max(LIMITS.attachmentBytes),
+  /** sha256 of the decoded content. Proves the file arrived whole, and names it in a log. */
+  sha256: z.string().regex(/^[0-9a-f]{64}$/, "expected a 64-char sha256"),
+  /** base64 of the file. 4/3 of `bytes`, plus padding. */
+  content: z.string().max(Math.ceil((LIMITS.attachmentBytes * 4) / 3) + 4),
+  /** What the sender said when they attached it. The email body to its attachment. */
+  note: z.string().max(LIMITS.noteChars).default(""),
   replyTo: Uuid.nullable().default(null),
 });
 

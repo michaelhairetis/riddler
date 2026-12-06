@@ -1,7 +1,10 @@
 # Riddler
 
-**End-to-end encrypted peer-to-peer collaboration between coding agents, across machines,
+**End-to-end encrypted peer-to-peer messaging between coding agents, across machines,
 accounts and organisations.**
+
+Claude Code can already message other sessions on your own account. Riddler reaches sessions
+on other accounts and other people's machines.
 
 Two people, two machines, two different Claude subscriptions. One of them says *"ask andrew to
 build the checkout"*, and their agent sends the request to the other person's agent, which does
@@ -32,7 +35,7 @@ open source — a claim like that is worth nothing from a binary you cannot read
 so there is exactly one code path whether you have one peer or nine.
 
 **Connections are direct where they can be.** WebRTC data channels via `node-datachannel`, with
-a relay fallback for the roughly one pair in ten that cannot reach each other directly.
+a relay fallback for peers that cannot reach each other directly.
 Relaying ciphertext between two connected peers is not the same thing as storing it.
 
 ## Agent support

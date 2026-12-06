@@ -13,7 +13,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, copyFileSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -207,4 +207,154 @@ export function setupAgents(
 
 function detectOpenCode(): boolean {
   return onPath("opencode") !== null;
+}
+
+// ─── removal ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `riddler setup-agent --remove` — the exact mirror of the install.
+ *
+ * 🔴 It exists because the obvious uninstall is WRONG and leaves the machine broken. Asked to
+ * "uninstall riddler" with nothing to go on, an agent reaches for `npm uninstall -g
+ * riddler-peer`, which removes the program and neither of the two things `setup-agent` wrote:
+ *
+ *   - `~/.claude.json` keeps pointing `mcpServers.riddler` at a binary that is now gone, so
+ *     every later session tries to spawn it and reports a failed MCP server.
+ *   - `~/.claude/skills/riddler/SKILL.md` keeps loading, and its first instruction is that the
+ *     `riddler_*` tools are the only correct way to drive riddler. Those tools no longer
+ *     exist. That is the 0.1.11 bug inverted: guidance with nothing behind it.
+ *
+ * 🔴 ORDER MATTERS AND THE GUIDANCE SAYS SO. This runs from the installed package, so once npm
+ * has removed it there is nothing left to run. `--remove` first, `npm uninstall -g` second.
+ *
+ * 🔴 It does NOT touch riddler's state directory. The device key, the peer names and the
+ * channels live there, and an operator clearing out an MCP registration to install it again
+ * has not asked to lose their identity to every peer they have. The caller prints the path.
+ *
+ * Idempotent, like the install: removing what is not there is a quiet skip, never an error.
+ */
+export function removeAgents(
+  opts: { home?: string; hasOpenCode?: boolean; hasClaudeCli?: boolean; run?: Runner } = {},
+): SetupResult {
+  const home = opts.home ?? homedir();
+  const result: SetupResult = { installed: [], skipped: [] };
+
+  removeClaudeSkill(home, result);
+  removeClaudeMcp(home, result, opts.run ?? realRunner, opts.hasClaudeCli ?? onPath("claude") !== null);
+
+  const hasOpenCode = opts.hasOpenCode ?? detectOpenCode();
+  if (hasOpenCode) removeOpenCode(home, result);
+  else result.skipped.push("OpenCode: not installed");
+
+  return result;
+}
+
+function removeClaudeSkill(home: string, result: SetupResult): void {
+  const dir = join(home, ".claude", "skills", "riddler");
+  if (!existsSync(dir)) {
+    result.skipped.push("Claude Code: no skill installed");
+    return;
+  }
+  // Only ever the one file we wrote, and only ever this directory. `recursive` would happily
+  // take a tree somebody else put here.
+  const file = join(dir, "SKILL.md");
+  if (existsSync(file)) rmSync(file);
+  try {
+    rmdirSync(dir);
+  } catch {
+    // Something else of the operator's is in there. Leaving the directory is harmless — the
+    // skill is gone, which is what was asked.
+  }
+  result.installed.push(`Claude Code: skill removed from ${dir}`);
+}
+
+/**
+ * Claude Code's own CLI does the unregistering, for the same reason it does the registering:
+ * `~/.claude.json` is the operator's file and holds their entire session history next to
+ * `mcpServers`. We read it to know whether there is anything to do; we never write it.
+ *
+ * No `--scope`: `claude mcp remove` takes the entry from whichever scope holds it, and a
+ * machine where it was once added without `--scope user` has it in a per-directory block.
+ */
+function removeClaudeMcp(home: string, result: SetupResult, run: Runner, hasClaudeCli: boolean): void {
+  const claudeJson = join(home, ".claude.json");
+  let registered = false;
+  if (existsSync(claudeJson)) {
+    try {
+      const parsed = JSON.parse(readFileSync(claudeJson, "utf8")) as { mcpServers?: Record<string, unknown> };
+      registered = parsed.mcpServers?.["riddler"] !== undefined;
+    } catch {
+      // Unreadable. Ask `claude` to remove it anyway and let it be the judge.
+      registered = true;
+    }
+  }
+
+  if (!registered) {
+    result.skipped.push("Claude Code: MCP server 'riddler' was not registered");
+    return;
+  }
+
+  if (!hasClaudeCli) {
+    result.skipped.push(
+      "Claude Code MCP: `claude` is not on PATH — remove it by hand: claude mcp remove riddler",
+    );
+    return;
+  }
+
+  const removed = run("claude", ["mcp", "remove", "riddler"]);
+  if (!removed.ok) {
+    result.skipped.push(
+      `Claude Code MCP: \`claude mcp remove\` failed — ${removed.output.split("\n")[0] ?? "no output"}. ` +
+        "Remove it by hand: claude mcp remove riddler",
+    );
+    return;
+  }
+  result.installed.push("Claude Code: MCP server 'riddler' unregistered");
+}
+
+/**
+ * The config file is the operator's and usually holds their providers and models, so this
+ * takes riddler's one entry out of `instructions` and rewrites the rest untouched — it never
+ * deletes the file. An unreadable config is reported, not overwritten.
+ */
+function removeOpenCode(home: string, result: SetupResult): void {
+  const dir = process.env["XDG_CONFIG_HOME"] ?? join(home, ".config");
+  const ocDir = join(dir, "opencode");
+  const docPath = join(ocDir, "RIDDLER.md");
+  const configPath = join(ocDir, "opencode.json");
+  let did = false;
+
+  if (existsSync(docPath)) {
+    rmSync(docPath);
+    result.installed.push(`OpenCode: guidance removed from ${docPath}`);
+    did = true;
+  }
+
+  if (existsSync(configPath)) {
+    const raw = readFileSync(configPath, "utf8");
+    let config: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error("not an object");
+      config = parsed as Record<string, unknown>;
+    } catch {
+      result.skipped.push(
+        `OpenCode: ${configPath} is not valid JSON — left untouched. Take "${docPath}" out of its "instructions" array by hand.`,
+      );
+      return;
+    }
+
+    const current = config["instructions"];
+    if (Array.isArray(current)) {
+      const kept = current.filter((x) => x !== docPath);
+      if (kept.length !== current.length) {
+        config["instructions"] = kept;
+        writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+        result.installed.push(`OpenCode: instructions entry removed from ${configPath}`);
+        did = true;
+      }
+    }
+  }
+
+  if (!did) result.skipped.push("OpenCode: nothing of riddler's was installed");
 }

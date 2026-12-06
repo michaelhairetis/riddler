@@ -5,11 +5,13 @@ description: Collaborate with a peer's coding agent on another machine over ridd
 
 # riddler
 
-Riddler connects two machines so their coding agents work on the same folder.
+Riddler messages the coding agent on somebody else's machine, and can hand it work. It can
+sync a folder between the two as well, but the message is the point.
 
 Applies whenever the operator mentions riddler, a named peer or machine (andrew, my laptop, the
 work box), a shared channel or session with someone, or asks what a peer said — and whenever a
-`<riddler-inbound>` message arrives.
+`<riddler-inbound>` message arrives. **It also applies to riddler itself**: installing it,
+updating it, removing it, or asking what it can do.
 
 > 🔴 **Keep `description:` above to one short line, with no angle brackets in it.** Claude Code
 > prints that field verbatim in the `/` command picker: the long version wrapped across three
@@ -48,6 +50,32 @@ finished until they have.** Three things update on three different schedules:
 Your tools are a long-running process that loaded its code when the session started. Replacing
 the files underneath it changes nothing at all until it starts again. You cannot restart it
 yourself, so say so plainly rather than reporting success.
+
+## "uninstall riddler" / "remove riddler" / "get rid of riddler" → `--remove`, THEN npm
+
+The second shell exception, and the order is not optional.
+
+```sh
+riddler setup-agent --remove      # 1. unregisters the MCP server, removes this file
+npm uninstall -g riddler-peer     # 2. removes the program
+```
+
+🔴 **Never run the npm line first.** `setup-agent --remove` ships inside the package, so once
+npm has taken the package there is nothing left to run it with, and the machine is left in the
+worst state available: `~/.claude.json` still pointing at a binary that is gone, so every new
+session reports a failed MCP server, and this file still telling you to call `riddler_*` tools
+that no longer exist.
+
+🔴 **Then tell the operator to restart their session, and do not report the uninstall as
+finished until they have** — same three schedules as `update`. The `riddler_*` tools stay in
+front of you until the session ends.
+
+**Riddler's state is deliberately left behind**: the device key, the peer names and the
+channels. `--remove` prints where. Deleting it loses the identity every peer knows this machine
+by, and it cannot be recovered, so never delete it unprompted — offer it and let the operator
+answer.
+
+To reinstall afterwards: `npm install -g riddler-peer && riddler setup-agent`.
 
 There is **no setup step**. A peer's requests arrive in this session automatically — riddler
 knows where to deliver them because it is running inside this session. Do not ask the operator
