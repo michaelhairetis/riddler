@@ -125,12 +125,33 @@ export class WebRtcTransport implements Transport {
     const ws = new WebSocket(url.toString());
     this.ws = ws;
 
+    /**
+     * 🔴 THE MESSAGE HANDLER GOES ON BEFORE THE AWAIT, AND MUST STAY THERE.
+     *
+     * The server sends `welcome`, which carries the entire roster, the instant it accepts the
+     * socket. `await` on the open event resumes a tick later, and a frame that arrives with no
+     * `message` listener is **discarded** — so attaching afterwards loses the roster whenever
+     * the server is quick, which on a LAN or loopback is always.
+     *
+     * It hid for months because of what the loss costs, which depends entirely on how the two
+     * names sort. The joiner offers only to peers it learns about, and `isInitiator` is
+     * lexicographic:
+     *
+     *   - joiner sorts AFTER everyone present → they offer to it, triggered by `joined`, and
+     *     the lost roster costs nothing. Every test did this: mike-1 then mike-2, aaa/bbb/ccc.
+     *   - joiner sorts BEFORE someone present → IT was the one meant to offer, never learns
+     *     the peer exists, and both ends wait for the other until the handshake times out.
+     *
+     * So whether two machines could talk at all depended on their peer names, with no error
+     * naming the cause. Found 2026-12-06 writing the test for the full-mesh claim on the
+     * website: priya/marcus/aisha happens to be descending, so nothing connected.
+     */
+    ws.on("message", (raw) => void this.onSignal(raw.toString()));
+
     await new Promise<void>((resolve, reject) => {
       ws.once("open", () => resolve());
       ws.once("error", (error) => reject(error));
     });
-
-    ws.on("message", (raw) => void this.onSignal(raw.toString()));
   }
 
   private async onSignal(raw: string): Promise<void> {

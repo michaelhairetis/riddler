@@ -1,6 +1,6 @@
 {
   "name": "riddler-peer",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "End-to-end encrypted peer-to-peer collaboration between coding agents, across machines, accounts and organisations",
   "keywords": [
     "agent",
@@ -14,7 +14,10 @@
   ],
   "homepage": "https://github.com/michaelhairetis/riddler",
   "bugs": "https://github.com/michaelhairetis/riddler/issues",
-  "repository": { "type": "git", "url": "git+https://github.com/michaelhairetis/riddler.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/michaelhairetis/riddler.git"
+  },
   "license": "Apache-2.0",
   "author": "Mike Hairetis",
   "type": "module",

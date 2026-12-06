@@ -134,6 +134,69 @@ describe("a real peer-to-peer data channel", () => {
     expect(got.sort()).toEqual(["b", "c"]);
   }, 45_000);
 
+  /**
+   * 🔴 A pair must connect whichever way round their names sort.
+   *
+   * `isInitiator` is lexicographic, so for any pair one of the two orders makes the SECOND
+   * arrival the one that has to offer. That case was broken for months: the client attached its
+   * `message` listener after awaiting the socket open, so the `welcome` carrying the roster was
+   * dropped, and a joiner that sorted first never learnt there was anybody to offer to. Both
+   * ends then waited for the other until the handshake timed out.
+   *
+   * Every existing test joined in ascending order and so never touched it. This one runs the
+   * descending order deliberately, which is the only thing that would have caught it.
+   */
+  it("🔴 connects when the SECOND peer to arrive is the one that must offer", async () => {
+    const port = await signalling();
+    // "zzz" is already in the room; "aaa" joins after it and sorts first, so aaa offers.
+    const waiting = await peer(port, "zzz");
+    const joiner = await peer(port, "aaa");
+
+    await waiting.waitForPeers(1, 15_000);
+    await joiner.waitForPeers(1, 15_000);
+
+    const received: Envelope[] = [];
+    waiting.onEnvelope((_from, envelope) => void received.push(envelope));
+    await joiner.send("zzz", presence("aaa"));
+
+    await vi$waitFor(() => received.length === 1);
+    expect(received[0]).toMatchObject({ from: "aaa" });
+  }, 40_000);
+
+  /**
+   * 🔴 The channel is a FULL MESH, not hub and spoke, and the website says so in as many words
+   * ("anyone can message anyone: the codes all came from priya, but nothing is routed through
+   * her"). Nothing tested that, and the picture had it wrong for a while.
+   *
+   * It holds because the signalling server's `welcome` hands a joiner every peer already in the
+   * room and `joined` tells the room about the arrival, so both ends call `ensureSession` and a
+   * pair negotiates its own data channel. Being the canvas decides who holds the room and whose
+   * workspace is authoritative. It does not decide who may talk to whom.
+   */
+  it("🔴 connects two invitees to EACH OTHER, not only to the peer who invited them", async () => {
+    const port = await signalling();
+    const priya = await peer(port, "priya");
+    const marcus = await peer(port, "marcus");
+    const aisha = await peer(port, "aisha");
+
+    const atAisha: string[] = [];
+    const atPriya: string[] = [];
+    aisha.onEnvelope((from) => void atAisha.push(from));
+    priya.onEnvelope((from) => void atPriya.push(from));
+
+    // Each of the three sees the other two, which is the roster claim.
+    await priya.waitForPeers(2, 25_000);
+    await marcus.waitForPeers(2, 25_000);
+    await aisha.waitForPeers(2, 25_000);
+
+    await marcus.send("aisha", presence("marcus"));
+
+    await vi$waitFor(() => atAisha.length === 1, 20_000);
+    expect(atAisha[0]).toBe("marcus");
+    // The one who handed out both invites is not in the conversation at all.
+    expect(atPriya).toEqual([]);
+  }, 45_000);
+
   it("refuses to connect without entitlement", async () => {
     const port = await signalling(({ token }) => token === "paid");
     const denied = await peer(port, "mike-1", "room-1", "expired");
