@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   PROTOCOL_VERSION,
+  type Attachment,
   type Budget,
   type Conflict,
   type ContextBundle,
@@ -64,6 +65,15 @@ export class EnvelopeFactory {
     replyTo: string | null = null,
   ): ContextBundle {
     return { ...this.head(), type: "context-bundle", note, context, sourceSession, replyTo };
+  }
+
+  /** A file sent alongside a message, the way an email carries one. */
+  attachment(
+    file: { filename: string; mediaType: string; bytes: number; sha256: string; content: string },
+    note: string,
+    replyTo: string | null = null,
+  ): Attachment {
+    return { ...this.head(), type: "attachment", ...file, note, replyTo };
   }
 
   /** Tells a sender what actually became of their message. */

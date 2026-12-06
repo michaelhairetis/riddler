@@ -1,7 +1,7 @@
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AuditLog, TrustStore } from "@riddler/policy";
 import { Shadow } from "@riddler/sync";
@@ -46,6 +46,8 @@ async function makePeer(
     shadow,
     transport: hub.connect(peerId),
     debounceMs: 5,
+    // Attachments land here, outside `root`, which is the property the tests below pin.
+    inboxDir: join(base, "state", "inbox"),
     ...policy,
     handlers: {
       onApplied: (e) => void events.applied.push(e),
@@ -260,6 +262,117 @@ describe("the operator-facing sentence", () => {
       { path: "a.txt", status: "add", bytes: 1, sha: "a".repeat(40) },
     ]);
     expect(summary).toContain("updated 1 file (1 added)");
+  });
+});
+
+/**
+ * 🔴 A message has no length limit, and had a 4,000-character one by accident.
+ *
+ * `sendNote` put the whole text in the envelope's `note`, capped at `noteChars` for the short
+ * label it was designed to be, while `context` — sized at 200,000 for exactly this — went out
+ * empty. Anything longer than a few pages was REJECTED by schema validation rather than
+ * truncated, with no sensible error at the call site.
+ *
+ * Mike's framing on 2026-12-06, and it is the right one: if you can paste a ten-thousand
+ * character rant into your own prompt, you can send one to a peer's agent to read.
+ */
+/**
+ * Attachments between two live nodes.
+ *
+ * 🔴 The property that matters is the one in the last test: an attachment does NOT join the
+ * shared folder. Before this verb existed the only way to send somebody a PDF was to drop it
+ * in the canvas root and sync, which committed a file they mailed you into your history and
+ * pushed it back out to everyone else on the channel.
+ */
+describe("attachments", () => {
+  it("sends a file and saves it in the receiver's inbox", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    const source = join(a.base, "quarterly.pdf");
+    await writeFile(source, "%PDF-1.4 pretend");
+
+    const sent = await a.node.sendFile("mike-2", source, { note: "have a look before Monday" });
+    expect(sent.filename).toBe("quarterly.pdf");
+    expect(sent.bytes).toBe(16);
+
+    await vi.waitFor(() => expect(b.events.contexts.length).toBeGreaterThan(0));
+    const event = b.events.contexts.at(-1)!;
+    expect(event.note).toContain("sent you a file: quarterly.pdf");
+    expect(event.context).toContain("have a look before Monday");
+
+    // The path it names must be real, because the whole point is that an agent opens it.
+    const written = /saved to (\S+)/.exec(event.context)?.[1];
+    expect(written).toBeDefined();
+    expect(await readFile(written!, "utf8")).toBe("%PDF-1.4 pretend");
+  });
+
+  it("🔴 does NOT put the file in the shared folder", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    const source = join(a.base, "invoice.pdf");
+    await writeFile(source, "an invoice");
+    await a.node.sendFile("mike-2", source);
+
+    await vi.waitFor(() => expect(b.events.contexts.length).toBeGreaterThan(0));
+    // Not in their working tree, so it never syncs back out and never enters git.
+    await expect(readFile(join(b.root, "invoice.pdf"), "utf8")).rejects.toThrow();
+  });
+
+  it("survives bytes that are not text", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    const bytes = Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x7f, 0x80]);
+    const source = join(a.base, "blob.bin");
+    await writeFile(source, bytes);
+    await a.node.sendFile("mike-2", source);
+
+    await vi.waitFor(() => expect(b.events.contexts.length).toBeGreaterThan(0));
+    const written = /saved to (\S+)/.exec(b.events.contexts.at(-1)!.context)![1]!;
+    expect(Buffer.from(await readFile(written)).equals(bytes)).toBe(true);
+  });
+});
+
+describe("🔴 a message is as long as the operator wants", () => {
+  it("carries ten thousand characters intact", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    const rant = `here is the whole thing\n${"x".repeat(10_000)}`;
+
+    const result = await a.node.sendNote("mike-2", rant);
+
+    expect(result.status).not.toBe("refused");
+    expect(b.events.contexts.map((e) => e.context)).toContain(rant);
+  });
+
+  it("carries a message far past the old 4,000-character wall", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    const long = "y".repeat(120_000);
+    await a.node.sendNote("mike-2", long);
+
+    expect(b.events.contexts.at(-1)?.context).toHaveLength(120_000);
+  });
+
+  it("still gives a short preview for anything that renders one line", async () => {
+    const hub = new LoopbackHub();
+    const a = await makePeer(hub, "mike-1");
+    const b = await makePeer(hub, "mike-2");
+
+    await a.node.sendNote("mike-2", `the migration is on main\n${"z".repeat(9_000)}`);
+
+    const last = b.events.contexts.at(-1)!;
+    expect(last.note).toBe("the migration is on main…");
+    expect(last.note.length).toBeLessThan(300);
   });
 });
 

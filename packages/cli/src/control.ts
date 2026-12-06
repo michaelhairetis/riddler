@@ -42,6 +42,15 @@ export type ControlRequest =
    * `riddler_sync` existed for agents while an operator at a terminal had no way to do it.
    */
   | { kind: "sync" }
+  /**
+   * Attach a file to a message and send both to one peer, the way email does.
+   *
+   * 🔴 Not `sync`. The file lands in the peer's inbox, not in the shared folder, so it never
+   * enters their history and never returns as a change they did not make. The two were one
+   * command for a while in spirit — "put it in the folder and sync" — which put a PDF
+   * somebody mailed you into your repo.
+   */
+  | { kind: "send-file"; to: string; path: string; note?: string; replyTo?: string | null }
   /** Tell every connected peer something. Used when membership changes. */
   | { kind: "announce"; message: string };
 
@@ -80,6 +89,7 @@ export type ControlResponse =
   | { ok: true; kind: "announce"; reached: number }
   /** `head` is null when there was nothing to send. */
   | { ok: true; kind: "sync"; head: string | null }
+  | { ok: true; kind: "send-file"; id: string; filename: string; bytes: number }
   | { ok: false; error: string };
 
 /**

@@ -21,6 +21,15 @@ export interface RoomPaths {
   roomFile: string;
   contextDir: string;
   outboxDir: string;
+  /**
+   * Files peers have attached to messages.
+   *
+   * 🔴 Deliberately NOT the canvas root. An attachment is a copy of one file somebody sent
+   * you, the way an email carries one — it has not joined the shared folder, it is not
+   * versioned, and it must not be. Writing it into the root would sync it straight back to
+   * everyone, show up as a change the receiver never made, and land in their git history.
+   */
+  inboxDir: string;
 }
 
 export function roomPaths(roomId: string, env?: NodeJS.ProcessEnv): RoomPaths {
@@ -31,6 +40,7 @@ export function roomPaths(roomId: string, env?: NodeJS.ProcessEnv): RoomPaths {
     roomFile: join(dir, "room.json"),
     contextDir: join(dir, "context"),
     outboxDir: join(dir, "outbox"),
+    inboxDir: join(dir, "inbox"),
   };
 }
 

@@ -23,6 +23,9 @@ export { ClaudeExecutor, NullExecutor, launcher } from "./jobs.js";
 export { CourierExecutor, courierPrompt } from "./courier.js";
 export type { CourierOptions } from "./courier.js";
 export type { JobExecutor, JobRequest, JobOutcome, ApprovalPrompt } from "./jobs.js";
+export { readAttachment, saveAttachment, safeName, AttachmentError } from "./attachments.js";
+export type { OutgoingAttachment, SavedAttachment } from "./attachments.js";
+
 export { Outbox, withOutbox } from "./outbox.js";
 export type { OutboxOptions } from "./outbox.js";
 

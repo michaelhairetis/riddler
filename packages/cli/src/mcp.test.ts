@@ -159,6 +159,7 @@ describe("the MCP server over a real stdio transport", () => {
       "riddler_invite",
       "riddler_join",
       "riddler_peers",
+      "riddler_send_file",
       "riddler_status",
       "riddler_sync",
       "riddler_tell",
@@ -166,6 +167,10 @@ describe("the MCP server over a real stdio transport", () => {
 
     // 🔴 No tool may accept a directory or a room id. The canvas is the session's folder and
     // a room id is never typed by a human - that is the whole reason this surface exists.
+    //
+    // `riddler_send_file` takes a `path`, and that is NOT a weakening of this rule. It names
+    // the file being attached, which the operator chose; it does not say which folder the
+    // channel is on or which room to act in. Those two are still nobody's business to pass.
     for (const tool of tools) {
       const props = Object.keys(tool.inputSchema?.properties ?? {});
       expect(props).not.toContain("dir");

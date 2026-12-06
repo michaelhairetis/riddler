@@ -10,6 +10,7 @@ import type { AuditLog, BudgetLedger, TrustStore } from "@riddler/policy";
 import type { Shadow } from "@riddler/sync";
 import type { PeerId, Transport } from "@riddler/transport";
 
+import { readAttachment, saveAttachment } from "./attachments.js";
 import { EnvelopeFactory } from "./envelopes.js";
 import type { ApprovalPrompt, JobExecutor } from "./jobs.js";
 import { ReplayGuard } from "./replay.js";
@@ -65,6 +66,26 @@ export interface DeliveryOutcome {
   detail: string;
 }
 
+/**
+ * The one-line summary that rides alongside a message body.
+ *
+ * Kept well under `noteChars` so it can never be the thing that fails validation — the body
+ * has its own, much larger field. Cut at a line break when there is one near the start,
+ * because the first line of a message is usually the summary a human would have written.
+ */
+/** Bytes a person can read at a glance, for a line announcing an arrival. */
+function describeBytes(n: number): string {
+  if (n < 1024) return `${n} bytes`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function preview(message: string): string {
+  const firstLine = message.split("\n", 1)[0] ?? "";
+  const head = firstLine.length > 0 && firstLine.length <= 200 ? firstLine : message.slice(0, 200);
+  return head.length < message.length ? `${head.trimEnd()}…` : head;
+}
+
 export interface NodeHandlers {
   /** A peer's work landed cleanly. This is what reaches the operator. */
   onApplied?(event: AppliedEvent): void | Promise<void>;
@@ -103,6 +124,15 @@ export interface NodeOptions {
   trust?: TrustStore;
   /** Local, append-only operator transcript (RIDDLER.md §12 Q5). */
   audit?: AuditLog;
+  /**
+   * Where a peer's attached files are written.
+   *
+   * 🔴 Never the canvas root. An attachment has not joined the shared folder, so writing it
+   * there would sync it back to everybody and appear in the receiver's git history as a
+   * change they never made. Omitted means this channel refuses attachments, which is the
+   * right default for a node with no state directory.
+   */
+  inboxDir?: string;
   /**
    * Job RPC. Omitted means this machine accepts data but will not run work for a peer —
    * a reasonable posture, and the default.
@@ -289,12 +319,54 @@ export class RiddlerNode {
    * Carried as a context bundle rather than a job, because it is information, not a task.
    * The receiver reports it to its operator and does not act on it.
    */
+  /**
+   * Attaches a file to a message and sends both to one peer.
+   *
+   * 🔴 Not sync. The file lands in the peer's inbox, not in the shared folder, so it never
+   * enters their git history and never comes back as a change they did not make. Anything
+   * too big for an attachment belongs in the folder, and the error says so.
+   */
+  async sendFile(
+    to: PeerId,
+    path: string,
+    options: { note?: string; replyTo?: string | null } = {},
+  ): Promise<{ id: string; filename: string; bytes: number }> {
+    const file = await readAttachment(path);
+    const envelope = this.factory.attachment(file, options.note ?? "", options.replyTo ?? null);
+    await this.options.transport.send(to, envelope);
+    this.options.audit?.record({
+      event: "attachment-sent",
+      peer: to,
+      roomId: this.options.roomId,
+      detail: `${file.filename} (${file.bytes} bytes)`,
+    });
+    return { id: envelope.id, filename: file.filename, bytes: file.bytes };
+  }
+
   async sendNote(
     to: PeerId,
     message: string,
     options: { replyTo?: string | null; timeoutMs?: number } = {},
   ): Promise<{ id: string; status: DeliveryStatus | "no-receipt"; detail: string }> {
-    const envelope = this.factory.context(message, "", this.options.peerId, options.replyTo ?? null);
+    /**
+     * 🔴 A message has no length limit, and used to have a 4,000-character one by accident.
+     *
+     * The whole text went into `note`, which is capped at `noteChars` for the short label it
+     * was designed to be, while `context` — sized at 200,000 for exactly this — was left
+     * empty. So a peer pasting anything longer than a few pages had their message REJECTED by
+     * schema validation rather than truncated, with no sensible error. Mike's framing, and it
+     * is the right one: if you can paste a ten-thousand-character rant into your own prompt,
+     * you can send one to a peer's agent to read.
+     *
+     * The body therefore always travels in `context`, and `note` carries a preview so
+     * anything that renders a one-line summary still has one.
+     */
+    const envelope = this.factory.context(
+      preview(message),
+      message,
+      this.options.peerId,
+      options.replyTo ?? null,
+    );
 
     const timeoutMs = options.timeoutMs ?? 15_000;
     const receipt = new Promise<{ status: DeliveryStatus; detail: string }>((resolve) => {
@@ -396,6 +468,10 @@ export class RiddlerNode {
             .catch(() => undefined);
           break;
         }
+        case "attachment": {
+          await this.onAttachment(from, envelope);
+          break;
+        }
         case "receipt": {
           const pending = this.receipts.get(envelope.ofId);
           if (pending !== undefined) {
@@ -412,6 +488,68 @@ export class RiddlerNode {
     } catch (error) {
       this.handlers.onError?.(error as Error);
     }
+  }
+
+  /**
+   * A peer attached a file.
+   *
+   * Saved to the room's inbox under the sender's name, then announced like any other
+   * message — with the absolute path, because the point of telling an agent about a file is
+   * that it can go and read it.
+   *
+   * 🔴 A failed hash is reported, not hidden, and the file is still kept. Telling somebody
+   * "a file arrived and may be damaged, here it is" beats both silently handing over bad
+   * bytes and silently discarding something they were waiting for.
+   */
+  private async onAttachment(
+    from: PeerId,
+    envelope: Extract<Envelope, { type: "attachment" }>,
+  ): Promise<void> {
+    const inboxDir = this.options.inboxDir;
+    if (inboxDir === undefined) {
+      this.handlers.onError?.(new Error(`${from} sent a file but this channel has nowhere to put it`));
+      return;
+    }
+
+    let saved;
+    try {
+      saved = await saveAttachment(inboxDir, from, envelope);
+    } catch (error) {
+      this.handlers.onError?.(error as Error);
+      return;
+    }
+
+    this.options.audit?.record({
+      event: "attachment-received",
+      peer: from,
+      roomId: this.options.roomId,
+      detail: `${envelope.filename} -> ${saved.path}`,
+    });
+
+    const lines = [
+      `${from} sent you a file: ${envelope.filename} (${describeBytes(saved.bytes)})`,
+      `saved to ${saved.path}`,
+    ];
+    if (!saved.intact) lines.push("⚠ the checksum did not match, so it may be incomplete");
+    if (envelope.note !== "") lines.push("", envelope.note);
+
+    const outcome = await this.handlers.onContext?.({
+      from,
+      id: envelope.id,
+      note: lines[0]!,
+      context: lines.join("\n"),
+      sourceSession: null,
+      replyTo: envelope.replyTo,
+    });
+    const resolved: DeliveryOutcome =
+      outcome === undefined
+        ? { status: "shown-locally", detail: "" }
+        : typeof outcome === "string"
+          ? { status: outcome, detail: "" }
+          : outcome;
+    await this.options.transport
+      .send(from, this.factory.receipt(envelope.id, resolved.status, resolved.detail))
+      .catch(() => undefined);
   }
 
   private async onFileSync(
@@ -587,12 +725,20 @@ export class RiddlerNode {
       roomId: this.options.roomId,
       detail: `${outcome.status}: ${outcome.output.slice(0, 160)}`,
     });
+    /**
+     * 🔴 The WHOLE output, not a slice of it.
+     *
+     * This is the operator being told what just ran on their own machine, unasked, because
+     * they let a peer dispatch work. Showing them the first 500 characters of it is the
+     * wrong side of the trade: the sender gets the complete result and the owner of the
+     * computer gets a fragment.
+     */
     await this.handlers.onJob?.({
       jobId: envelope.jobId,
       from,
       prompt: envelope.prompt,
       status: "completed",
-      detail: outcome.output.slice(0, 500),
+      detail: outcome.output,
     });
   }
 

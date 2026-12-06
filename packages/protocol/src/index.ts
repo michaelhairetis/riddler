@@ -13,6 +13,8 @@ export {
   MemberChangeEnvelope,
   ReceiptEnvelope,
   SealedEnvelope,
+  AttachmentEnvelope,
+  MlsHandshakeEnvelope,
   Envelope,
   ProtocolError,
   parseEnvelope,
@@ -32,4 +34,6 @@ export type {
   MemberChange,
   Receipt,
   Sealed,
+  Attachment,
+  MlsHandshake,
 } from "./envelopes.js";

@@ -27,7 +27,7 @@
  */
 
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -202,6 +202,7 @@ class Channel {
       transport,
       trust,
       audit,
+      inboxDir: paths.inboxDir,
       jobs: {
         /**
          * A peer's request is COURIERED into the operator's live session, or refused.
@@ -225,7 +226,9 @@ class Channel {
         onConflict: (e) => push(e.from, "conflict", e.summary),
         onJob: (e) => push(e.from, "job", `${e.status}: ${e.detail}\n\nthey asked: ${e.prompt}`),
         onContext: (e) => {
-          push(e.from, "message", e.note);
+          // 🔴 The body, not the preview. `note` is a one-line summary; `context` carries
+          // what the peer actually wrote, with no length limit.
+          push(e.from, "message", e.context === "" ? e.note : e.context);
           // Truthful receipt. It reached this machine and is available to the agent, but it
           // was NOT pushed into a live context — `delivered` would overstate it.
           return {
@@ -270,6 +273,13 @@ class Channel {
           // holding, which is the ordinary arrangement on a machine running Claude Code.
           const head = await node.flush();
           return { ok: true, kind: "sync", head };
+        }
+        case "send-file": {
+          const sent = await node.sendFile(request.to, request.path, {
+            ...(request.note === undefined ? {} : { note: request.note }),
+            ...(request.replyTo === undefined ? {} : { replyTo: request.replyTo }),
+          });
+          return { ok: true, kind: "send-file", ...sent };
         }
         case "status":
           return {
@@ -332,6 +342,11 @@ class Channel {
 
   async sync(): Promise<string | null> {
     return await this.node.flush();
+  }
+
+  /** `to` is an already-resolved peer id; the tool resolves the spoken name first. */
+  async sendFile(to: string, path: string, note: string): Promise<{ filename: string; bytes: number }> {
+    return await this.node.sendFile(to, path, { note });
   }
 
   drain(): InboxEntry[] {
@@ -988,6 +1003,41 @@ export function buildServer(): McpServer {
       if (active === null) return err(notPaired());
       const head = await active.sync();
       return ok(head === null ? "Nothing to send — no changes here." : `Sent this folder's contents (${head.slice(0, 8)}).`);
+    },
+  );
+
+  server.registerTool(
+    "riddler_send_file",
+    {
+      title: "attach a file to a message and send it to one peer",
+      description:
+        "Send a FILE to a peer, the way you attach one to an email. Use it whenever the operator " +
+        "says to send, share or attach a document, PDF, image, spreadsheet, log or any other file " +
+        "to a named person or machine. Takes a path on this machine. The file lands in that peer's " +
+        "riddler inbox and their agent is told where, so they can open it immediately. " +
+        "This is NOT riddler_sync: an attachment is one file going one way and does not join the " +
+        "shared folder or their version control. Up to 32 MB; anything larger belongs in the " +
+        "channel's folder via riddler_sync.",
+      inputSchema: {
+        to: z.string().describe("the peer to send it to, by name"),
+        path: z.string().describe("path to the file on this machine, absolute or relative to this folder"),
+        note: z.string().optional().describe("a message to send with it, like the body of an email"),
+      },
+    },
+    async ({ to, path, note }) => {
+      const active = await ensureChannel();
+      if (active === null) return err(notPaired());
+      const peer = await resolveTarget(active, to);
+      if (peer === null) return err(`no peer called "${to}" on this channel`);
+      try {
+        const sent = await active.sendFile(peer, resolve(path), note ?? "");
+        return ok(
+          `Sent ${sent.filename} (${(sent.bytes / 1024).toFixed(1)} KB) to ${peer}. ` +
+            `It is in their riddler inbox, not in the shared folder.`,
+        );
+      } catch (error) {
+        return err((error as Error).message);
+      }
     },
   );
 

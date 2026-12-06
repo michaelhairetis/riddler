@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { GroupCrypto, createIdentity, publishKeyPackage } from "@riddler/crypto";
 import { AuditLog, BudgetLedger, TrustStore, type TrustLevel } from "@riddler/policy";
 import {
+  CourierExecutor,
   RiddlerNode,
   Watcher,
   createAdapter,
@@ -71,6 +72,7 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
   Setup (once per machine)
     riddler setup-agent                 Teach this machine's coding agent to drive riddler
     riddler setup-agent --remove        Undo that. Run it BEFORE npm uninstall -g riddler-peer
+    riddler send-file <peer> <path>     Attach a file to a message, the way email does
     riddler login <claim-code>          Attach this machine to an existing account
     riddler signup <email>              Create a new account (self-serve)
     riddler register <peer-name>        Register this machine and publish its key
@@ -848,7 +850,7 @@ async function cmdDemo(argv: string[]): Promise<void> {
       handlers: {
         onApplied: (e) => void report(`[${id}] ${e.summary}`),
         onConflict: (e) => void report(`[${id}] ${e.summary}`),
-        onContext: (e) => void report(`[${id}] context from ${e.from}: ${e.note}`),
+        onContext: (e) => void report(`[${id}] context from ${e.from}: ${e.context === "" ? e.note : e.context}`),
         onError: (e) => process.stderr.write(`[${id}] ${e.message}\n`),
       },
     });
@@ -1055,6 +1057,8 @@ async function main(): Promise<void> {
     case "close": return cmdClose(rest);
     case "send": return cmdSend(rest);
     case "tell": return cmdTell(rest);
+    case "send-file":
+    case "attach": return cmdSendFile(rest);
     case "say": return cmdSay(rest);
     case "ask":
       // A room id as the first argument is the explicit form; anything else is a peer name,
@@ -1284,12 +1288,35 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
     onLog: (line) => process.stderr.write(`  ${line}\n`),
   });
 
-  // Peer-dispatched work. Off with --no-jobs; otherwise a headless agent runs the prompt
-  // confined to the canvas root, under the budget ledger and the trust policy.
+  /**
+   * Peer-dispatched work. Off with `--no-jobs`.
+   *
+   * 🔴 COURIERED INTO THE OPERATOR'S LIVE SESSION, never run in a headless one-shot.
+   *
+   * This used `adapter.executor()` until 2026-12-06, which spawned a separate `claude -p`
+   * with its own `--permission-mode acceptEdits`. That had two faults and the second is the
+   * serious one:
+   *
+   *   1. The work was invisible. A peer asked this machine to create a file, the file
+   *      appeared, and the operator watching their session saw nothing.
+   *   2. **It did not obey the permissions the operator chose.** Somebody who deliberately
+   *      started their session WITHOUT `--dangerously-skip-permissions` still had a peer
+   *      causing edits on their disk, unprompted, because the dispatched agent was a
+   *      different process with different flags.
+   *
+   * Mike's rule, and it is the right one: everything a peer sends lands in the session the
+   * human started, under the flags that human chose, visible in their scrollback. If they
+   * launched with permissions skipped, a peer gets that reach because they decided so. If
+   * they did not, every action is prompted. One mental model, enforced by where the work
+   * runs rather than by a second policy that has to agree with the first.
+   *
+   * `mcp.ts` has always done this. The two entry points must not disagree about something
+   * this size.
+   */
   const jobs = has(argv, "no-jobs")
     ? undefined
     : {
-        executor: adapter.executor(),
+        executor: new CourierExecutor({ target: () => target ?? null }),
         // Loop control only. What a peer's work costs is between them and whoever bills
         // them; riddler is a transport, not a metering service.
         ledger: new BudgetLedger({ maxHops: 4 }),
@@ -1313,13 +1340,19 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
     transport,
     trust,
     audit,
+    // Attached files land here, never in the canvas root — see NodeOptions.inboxDir.
+    inboxDir: paths.inboxDir,
     ...(jobs === undefined ? {} : { jobs }),
     handlers: {
       onApplied: (e) => void report(e.summary, e.from, "sync"),
       onConflict: (e) => void report(e.summary, e.from, "conflict"),
       onContext: (e) =>
         report(
-          [e.note, "", `To reply: riddler send ${roomId} ${e.from} "<your reply>" --reply-to ${e.id}`].join("\n"),
+          [
+            e.context === "" ? e.note : e.context,
+            "",
+            `To reply: riddler send ${roomId} ${e.from} "<your reply>" --reply-to ${e.id}`,
+          ].join("\n"),
           e.from,
           e.replyTo === null ? "message" : "reply",
         ),
@@ -1364,6 +1397,13 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
         // the same request differently.
         const head = await node.flush();
         return { ok: true, kind: "sync", head };
+      }
+      case "send-file": {
+        const sent = await node.sendFile(request.to, request.path, {
+          ...(request.note === undefined ? {} : { note: request.note }),
+          ...(request.replyTo === undefined ? {} : { replyTo: request.replyTo }),
+        });
+        return { ok: true, kind: "send-file", ...sent };
       }
       case "status":
         return {
@@ -2141,6 +2181,36 @@ function peerAndRoom(spoken: string | undefined, verb: string): { peerId: string
 }
 
 /** "riddler, tell andrew ..." — a message, no answer expected. */
+/**
+ * `riddler send-file <peer> <path> [--note "..."]`
+ *
+ * 🔴 The attachment verb, and deliberately separate from `sync`. Before this the only way
+ * to get a PDF to somebody was to move it into the channel's folder and sync, which put a
+ * file they mailed you into your git history. An attachment lands in their inbox instead:
+ * one file, one direction, no version control.
+ */
+async function cmdSendFile(argv: string[]): Promise<void> {
+  const target = argv[0];
+  const path = argv[1];
+  if (target === undefined || path === undefined) {
+    fail('usage: riddler send-file <peer> <path> [--note "<message>"]');
+  }
+  const note = flag(argv, "note") ?? "";
+  const t = peerAndRoom(target, "send-file");
+  if (t.roomId.length === 0) fail(`${t.alias} is not in a channel`);
+
+  const response = await callControl(
+    t.roomId,
+    { kind: "send-file", to: t.peerId, path: resolve(path), note },
+    120_000,
+  ).catch(onNoSession);
+  if (!response.ok) fail(response.error);
+  if (response.kind !== "send-file") fail("unexpected reply");
+
+  out(`Sent ${response.filename} (${(response.bytes / 1024).toFixed(1)} KB) to ${t.alias}.`);
+  out(`  It lands in their riddler inbox, not in the shared folder.`);
+}
+
 async function cmdTell(argv: string[]): Promise<void> {
   const target = argv[0];
   const everyone = target !== undefined && ["all", "everyone", "everybody", "channel"].includes(target.toLowerCase());

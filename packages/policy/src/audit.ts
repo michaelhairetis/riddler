@@ -28,6 +28,8 @@ export interface AuditEntry {
     | "job-completed"
     | "relay-delivered"
     | "relay-failed"
+    | "attachment-sent"
+    | "attachment-received"
     | "policy-changed";
   peer?: string;
   roomId?: string;
