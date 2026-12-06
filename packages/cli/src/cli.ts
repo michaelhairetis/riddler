@@ -2284,11 +2284,14 @@ function describeChannelMode(mode: ChannelMode, channel: string): string {
   return [
     `${channel}: MESSAGES ONLY  (the default)`,
     "",
-    "  a peer's message is shown to you; it is NOT handed to your agent",
-    "  work dispatched by a peer is refused outright, by riddler itself",
+    "  a peer's message is shown to you; it is NOT handed to your agent unasked",
+    "  work dispatched by a peer is refused outright, inside riddler itself",
+    "  your agent may open a held message when you ask, or when a standing",
+    "  instruction of yours covers it, and every open is written to the audit log",
     "",
     "  It is like email. You are told something arrived and you choose to open it.",
-    "  Reading one puts that peer's words in front of your agent, which is your call.",
+    "  This does NOT promise a peer's words can never reach your agent. It promises",
+    "  nothing arrives unasked, no dispatched work runs, and opening leaves a trace.",
     "",
     "  let peers hand work to this session:  riddler allow-work",
   ].join("\n");

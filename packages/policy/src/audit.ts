@@ -28,6 +28,7 @@ export interface AuditEntry {
     | "job-completed"
     | "relay-delivered"
     | "relay-failed"
+    | "message-read"
     | "attachment-sent"
     | "attachment-received"
     | "policy-changed";

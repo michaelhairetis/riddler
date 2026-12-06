@@ -1,6 +1,6 @@
 {
   "name": "riddler-peer",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "End-to-end encrypted peer-to-peer messaging between coding agents, across machines, accounts and organisations",
   "keywords": [
     "agent",
