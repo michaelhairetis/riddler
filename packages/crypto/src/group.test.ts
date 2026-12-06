@@ -149,6 +149,42 @@ describe("groups larger than two", () => {
     expect(restored.memberCount).toBe(3);
   }, 30_000);
 
+  it("names its members, which is how the canvas knows who still needs adding", async () => {
+    const { a, b } = await pair();
+    expect(a.members().sort()).toEqual(["mike-1", "mike-2"]);
+    expect(b.members().sort()).toEqual(["mike-1", "mike-2"]);
+  }, 30_000);
+
+  /**
+   * 🔴 Leaves live at EVEN indices of the ratchet-tree array, so the leaf index MLS wants is
+   * half the node index. Handing `removeMember` the node index evicts the wrong member, or
+   * nobody, and it only shows up as the wrong person losing access.
+   */
+  it("🔴 reports a leaf index that actually removes that member", async () => {
+    const { a, b } = await pair();
+    const third = await createIdentity("mike-3");
+    const { commit, welcome } = await a.addMember(third.publicPackage);
+    await b.applyCommit(commit);
+    const c = await GroupCrypto.joinGroup(welcome, third);
+
+    const leaf = a.leafOf("mike-3");
+    expect(leaf).not.toBeNull();
+
+    const removal = await a.removeMember(leaf!);
+    await b.applyCommit(removal);
+
+    expect(a.members().sort()).toEqual(["mike-1", "mike-2"]);
+    // The one actually evicted is the one named, and the survivor still reads traffic.
+    const sealed = await a.seal(utf8.encode("after mike-3 left"));
+    expect(text(await b.open(sealed))).toBe("after mike-3 left");
+    await expect(c.open(sealed)).rejects.toThrow(CryptoError);
+  }, 30_000);
+
+  it("returns null for a peer who is not in the group", async () => {
+    const { a } = await pair();
+    expect(a.leafOf("nobody")).toBeNull();
+  }, 30_000);
+
   it("refuses corrupt saved state rather than starting a broken group", async () => {
     await expect(GroupCrypto.restore(new Uint8Array([1, 2, 3, 4]), "mike-2")).rejects.toThrow(CryptoError);
   }, 30_000);

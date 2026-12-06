@@ -326,10 +326,18 @@ export const SealedEnvelope = z.object({
 export const MlsHandshakeEnvelope = z.object({
   ...base,
   type: z.literal("mls-handshake"),
-  kind: z.enum(["welcome", "commit"]),
-  /** base64 MLS message: a Welcome, or a Commit as a private message. */
+  /**
+   * `rejoin-request` is the self-healing path, and a channel is not reliable without it.
+   *
+   * A member who was offline while somebody else joined never applied that commit, so they
+   * are an epoch behind and can decrypt nothing that follows. They cannot fix it themselves:
+   * only the canvas can commit. So they say so, and the canvas adds them again, which rekeys
+   * and issues a fresh welcome. Carries no payload.
+   */
+  kind: z.enum(["welcome", "commit", "rejoin-request"]),
+  /** base64 MLS message: a Welcome, or a Commit as a private message. Empty for a request. */
   payload: z.string().max(LIMITS.bundleBytes),
-  /** The epoch this produces, so a receiver can tell "stale" from "corrupt". */
+  /** The sender's epoch, so the canvas can see how far behind somebody is. */
   epoch: z.number().int().min(0),
 });
 

@@ -208,6 +208,46 @@ export class GroupCrypto {
   }
 
   /**
+   * The peer ids in the group, read from each leaf's basic credential.
+   *
+   * This is what lets the canvas answer "is this peer already a member?" without keeping a
+   * second list beside the ratchet tree. A second list is the thing that goes stale: the
+   * tree is the truth about who can decrypt, so it is the only place worth asking.
+   */
+  members(): string[] {
+    return [...this.leaves()].map(([, peerId]) => peerId);
+  }
+
+  /**
+   * The leaf index of a peer, or null. Needed to remove somebody: MLS removes by position in
+   * the tree, and riddler's operator names a person.
+   */
+  leafOf(peerId: string): number | null {
+    for (const [leafIndex, name] of this.leaves()) if (name === peerId) return leafIndex;
+    return null;
+  }
+
+  /**
+   * Walks the ratchet tree for occupied leaves, yielding [leafIndex, peerId].
+   *
+   * 🔴 The array is the full binary tree, so leaves sit at EVEN node indices and the leaf
+   * index MLS wants for a removal is half the node index. Passing the node index straight
+   * to `removeMember` would evict a different member, or nobody, and the mistake is only
+   * visible as the wrong person losing access.
+   *
+   * ts-mls has a `getGroupMembers` helper but does not export it from its entry point, and
+   * importing from `ts-mls/dist/src/...` would bind us to its internal layout.
+   */
+  private *leaves(): Generator<[number, string]> {
+    for (const [nodeIndex, node] of this.state.ratchetTree.entries()) {
+      if (node?.nodeType !== "leaf") continue;
+      const credential = node.leaf.credential;
+      if (credential.credentialType !== "basic") continue;
+      yield [nodeIndex / 2, new TextDecoder().decode(credential.identity)];
+    }
+  }
+
+  /**
    * Adds a member, producing the commit existing members apply and the welcome the new
    * member joins with.
    */
