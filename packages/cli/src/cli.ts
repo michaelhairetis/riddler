@@ -31,7 +31,16 @@ import {
 import { Shadow, formatPreflight, roomPaths, stateRoot } from "@riddler/sync";
 import { LoopbackHub } from "@riddler/transport";
 
-import { ApiError, DEFAULT_SERVER, RiddlerClient, loadConfig, saveConfig } from "./client.js";
+import {
+  ApiError,
+  DEFAULT_SERVER,
+  RiddlerClient,
+  channelMode,
+  loadConfig,
+  saveConfig,
+  setChannelMode,
+  type ChannelMode,
+} from "./client.js";
 import { acquireRoomLock, type RoomLock } from "./lock.js";
 import { NoSessionError, callControl, serveControl, type ControlResponse } from "./control.js";
 import {
@@ -73,6 +82,9 @@ const USAGE = `riddler — peer-to-peer collaboration between coding agents
     riddler setup-agent                 Teach this machine's coding agent to drive riddler
     riddler setup-agent --remove        Undo that. Run it BEFORE npm uninstall -g riddler-peer
     riddler send-file <peer> <path>     Attach a file to a message, the way email does
+    riddler mode                        What peers on this channel may reach here
+    riddler allow-work                  Let peers hand work to this session
+    riddler messages-only               Back to the default: messages are shown, never run
     riddler login <claim-code>          Attach this machine to an existing account
     riddler signup <email>              Create a new account (self-serve)
     riddler register <peer-name>        Register this machine and publish its key
@@ -620,8 +632,23 @@ async function cmdJoin(argv: string[]): Promise<void> {
   // Name the channel after the folder, not after the room UUID. The name is what `status` shows
   // and what `riddler attach <name>` takes, so a UUID here puts one back in front of the operator.
   const joinedName = root.split("/").filter((p) => p.length > 0).pop() ?? "room";
-  saveConfig({ ...config, rooms: { ...config.rooms, [roomId]: { root, name: joinedName } } });
+  /**
+   * 🔴 A join records the mode EXPLICITLY, and the default is the safe one.
+   *
+   * `--allow-work` opts in at the moment of joining, which is the one moment the person is
+   * actually paying attention to what they are agreeing to. Leaving it implicit is how
+   * riddler spent its first months making everyone who accepted an invite remote-controllable
+   * without ever asking them.
+   */
+  const joinMode: ChannelMode = has(argv, "allow-work") ? "allow-work" : "messages-only";
+  saveConfig({
+    ...config,
+    rooms: { ...config.rooms, [roomId]: { root, name: joinedName, mode: joinMode } },
+  });
   out(`Joined. Sharing ${root}`);
+  out("");
+  out(describeChannelMode(joinMode, joinedName));
+  out("");
   if (has(argv, "detach")) {
     // Attach by re-running the same join. Invites are permanent and reusable, so the code the
     // operator was handed is the only string they ever have to type. Printing a room UUID here
@@ -1059,6 +1086,9 @@ async function main(): Promise<void> {
     case "tell": return cmdTell(rest);
     case "send-file":
     case "attach": return cmdSendFile(rest);
+    case "allow-work": return cmdMode(rest, "allow-work");
+    case "messages-only": return cmdMode(rest, "messages-only");
+    case "mode": return cmdMode(rest);
     case "say": return cmdSay(rest);
     case "ask":
       // A room id as the first argument is the explicit form; anything else is a peer name,
@@ -1313,7 +1343,8 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
    * `mcp.ts` has always done this. The two entry points must not disagree about something
    * this size.
    */
-  const jobs = has(argv, "no-jobs")
+  const mode = channelMode(config, roomId);
+  const jobs = has(argv, "no-jobs") || mode === "messages-only"
     ? undefined
     : {
         executor: new CourierExecutor({ target: () => target ?? null }),
@@ -1346,16 +1377,37 @@ async function runChannel(roomId: string, argv: string[]): Promise<void> {
     handlers: {
       onApplied: (e) => void report(e.summary, e.from, "sync"),
       onConflict: (e) => void report(e.summary, e.from, "conflict"),
-      onContext: (e) =>
-        report(
-          [
-            e.context === "" ? e.note : e.context,
-            "",
-            `To reply: riddler send ${roomId} ${e.from} "<your reply>" --reply-to ${e.id}`,
-          ].join("\n"),
+      /**
+       * 🔴 In messages-only the BODY goes to the terminal and the SESSION gets a notice.
+       *
+       * Those are two different audiences and only one of them is a model. The operator
+       * reading their own screen is the point of the mode; pushing a peer's words into the
+       * agent is the thing it exists to prevent. `report` does both at once, so this splits
+       * them rather than choosing.
+       */
+      onContext: (e) => {
+        const body = e.context === "" ? e.note : e.context;
+        const reply = `To reply: riddler send ${roomId} ${e.from} "<your reply>" --reply-to ${e.id}`;
+        if (mode === "messages-only") {
+          out("");
+          out(`${e.from} sent a message. You are in messages-only mode, so it is shown here`);
+          out(`and NOT given to your agent.`);
+          out("");
+          out(body);
+          out("");
+          out(reply);
+          out(`To let peers hand work to this session: riddler allow-work`);
+          return {
+            status: "shown-locally" as const,
+            detail: "they are in messages-only mode, so it reached them but not their agent",
+          };
+        }
+        return report(
+          [body, "", reply].join("\n"),
           e.from,
           e.replyTo === null ? "message" : "reply",
-        ),
+        );
+      },
       onJob: (e) => void report(`job ${e.status} (${e.from}): ${e.detail}`, e.from, "job"),
       onError: (e) => process.stderr.write(`  ${e.message}\n`),
     },
@@ -2189,6 +2241,59 @@ function peerAndRoom(spoken: string | undefined, verb: string): { peerId: string
  * file they mailed you into your git history. An attachment lands in their inbox instead:
  * one file, one direction, no version control.
  */
+/**
+ * `riddler allow-work` / `riddler messages-only`
+ *
+ * 🔴 The consent step, moved to where consent actually happens. These two modes existed as
+ * per-peer trust levels nobody was ever shown, defaulting to the permissive one — so
+ * accepting an invite made you remote-controllable having never been asked, and the way
+ * back was a command you had to know existed.
+ */
+function cmdMode(argv: string[], wanted?: ChannelMode): void {
+  // Same resolver every other channel command uses: this folder, or a channel by name.
+  const roomId = resolveChannel(argv[0], wanted === undefined ? "mode" : wanted);
+  const config = loadConfig();
+  const name = config.rooms?.[roomId]?.name ?? roomId;
+
+  const current = channelMode(config, roomId);
+  if (wanted === undefined || wanted === current) {
+    out(describeChannelMode(current, name));
+    return;
+  }
+
+  out(describeChannelMode(setChannelMode(roomId, wanted, config), name));
+  out("");
+  out("🔴 This applies to messages arriving from now on. A session already holding this");
+  out("   channel keeps the mode it started with until it restarts.");
+}
+
+/** What the mode means, in the operator's words. Says what is enforced and stops there. */
+function describeChannelMode(mode: ChannelMode, channel: string): string {
+  if (mode === "allow-work") {
+    return [
+      `${channel}: ALLOW WORK`,
+      "",
+      "  peers' messages arrive in your agent's context, in full",
+      "  peers can hand work to this session, and it runs here",
+      "  what that work may do is bounded by the permissions you started this session",
+      "  with, and by nothing else riddler adds",
+      "",
+      "  back to the default:  riddler messages-only",
+    ].join("\n");
+  }
+  return [
+    `${channel}: MESSAGES ONLY  (the default)`,
+    "",
+    "  a peer's message is shown to you; it is NOT handed to your agent",
+    "  work dispatched by a peer is refused outright, by riddler itself",
+    "",
+    "  It is like email. You are told something arrived and you choose to open it.",
+    "  Reading one puts that peer's words in front of your agent, which is your call.",
+    "",
+    "  let peers hand work to this session:  riddler allow-work",
+  ].join("\n");
+}
+
 async function cmdSendFile(argv: string[]): Promise<void> {
   const target = argv[0];
   const path = argv[1];

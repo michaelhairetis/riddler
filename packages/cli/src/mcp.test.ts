@@ -158,6 +158,7 @@ describe("the MCP server over a real stdio transport", () => {
       "riddler_inbox",
       "riddler_invite",
       "riddler_join",
+      "riddler_mode",
       "riddler_peers",
       "riddler_send_file",
       "riddler_status",

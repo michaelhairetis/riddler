@@ -52,8 +52,48 @@ export interface Config {
        * them stable, while a ref is minted per session and is stale the moment it restarts.
        */
       deliverTo?: string;
+      /**
+       * What this machine lets peers on this channel do. Absent means `messages-only`.
+       *
+       * 🔴 THE DEFAULT IS THE SAFE ONE AND MUST STAY THAT WAY. Someone who accepts an invite
+       * has agreed to talk, not to let a stranger's text reach the agent they are working
+       * in. Until 0.1.19 the opposite was true: joining made you remote-controllable
+       * immediately, having never been asked, and the only way back was a command you had
+       * to know existed.
+       *
+       * The two modes differ in WHERE A PEER'S WORDS GO, not in a policy riddler has to
+       * police. That is the only distinction it can actually enforce:
+       *
+       *   messages-only  the body never enters the agent's context. The session is told
+       *                  that a message arrived and nothing else; the text waits in the
+       *                  inbox until the operator asks for it. A peer cannot ask this
+       *                  machine's agent anything, because it never reads the question.
+       *                  Dispatched work is refused outright.
+       *
+       *   allow-work     the body is delivered into the live session, and peers can hand
+       *                  over work. What that work may then do is governed by the flags the
+       *                  operator launched their own session with — riddler does not add a
+       *                  second permission system that has to agree with Claude Code's.
+       */
+      mode?: ChannelMode;
     }
   >;
+}
+
+/** What peers on a channel may reach on this machine. See `rooms[].mode`. */
+export type ChannelMode = "messages-only" | "allow-work";
+
+/** Absent means messages-only: the safe reading of a config written before modes existed. */
+export function channelMode(config: Config, roomId: string): ChannelMode {
+  return config.rooms?.[roomId]?.mode === "allow-work" ? "allow-work" : "messages-only";
+}
+
+/** Persists a channel's mode. Returns what it became. */
+export function setChannelMode(roomId: string, mode: ChannelMode, config: Config = loadConfig()): ChannelMode {
+  const room = config.rooms?.[roomId];
+  if (room === undefined) return channelMode(config, roomId);
+  saveConfig({ ...config, rooms: { ...config.rooms, [roomId]: { ...room, mode } } });
+  return mode;
 }
 
 /**
